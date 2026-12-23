@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.1.0
+Version: 1.1.1
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.1.0"
+EXECUTOR_VERSION = "1.1.1"
 _it8613_verified = None
 
 INSTALL_DIR = "/usr/local/lib/lenovo-x1-hw"
@@ -114,6 +114,7 @@ PCI_ATA_TO_SLOT = {
 }
 
 LED_POLL_INTERVAL = 2.0
+DRIVETEMP_POLL_INTERVAL = 30.0  # throttle ATA temp reads (120/h vs 1800/h) to stay standby-friendly
 IDLE_TICK = 0.5
 ACTIVE_TICK = 0.1
 
@@ -1068,9 +1069,11 @@ def main():
     last_led_poll = 0.0
     last_sb_poll = 0.0
     last_fan_poll = 0.0
+    last_temp_poll = 0.0
     last_blink = 0.0
     blink_phase = False
 
+    cached_temp_map = {}
     sleeping_devs = set()
     disk_states = {}
     disk_meta = {}
@@ -1291,6 +1294,15 @@ def main():
         else:
             set_sys_led("on", False)
 
+    def get_drivetemp_cached(now):
+        nonlocal cached_temp_map, last_temp_poll
+        if last_temp_poll == 0.0 or (now - last_temp_poll) >= DRIVETEMP_POLL_INTERVAL:
+            cached_temp_map = read_drivetemp_map(sleeping_devs)
+            last_temp_poll = now
+        elif sleeping_devs:
+            cached_temp_map = {k: v for k, v in cached_temp_map.items() if k not in sleeping_devs}
+        return cached_temp_map
+
     def update_fan(now):
         nonlocal cur_pwm, last_hdd_eff, last_cpu_eff, last_rpms
         nonlocal sensor_fail_active, fan_stall_count, fan_stall_boost
@@ -1299,7 +1311,7 @@ def main():
         if cpu_t is not None:
             cpu_samples.append(cpu_t)
         cpu_avg = (sum(cpu_samples) / len(cpu_samples)) if cpu_samples else None
-        temp_map = read_drivetemp_map(sleeping_devs)
+        temp_map = get_drivetemp_cached(now)
         hdd_temps = [t for dev, t in temp_map.items() if dev in {m.get("dev") for m in disk_meta.values() if m.get("is_hdd")}]
         hdd_t = max(hdd_temps) if hdd_temps else None
 
@@ -1433,15 +1445,19 @@ def main():
                 new_sleeping = poll_sleeping_hdds()
                 if new_sleeping != sleeping_devs:
                     log(f"机械盘休眠状态变化: {sorted(sleeping_devs)} → {sorted(new_sleeping)}")
+                    if len(new_sleeping) < len(sleeping_devs):
+                        last_temp_poll = 0.0
                     sleeping_devs = new_sleeping
+                    cached_temp_map = {k: v for k, v in cached_temp_map.items() if k not in sleeping_devs}
                     last_led_poll = 0.0
                 last_sb_poll = now
             elif not cfg["standby"]["enabled"] and sleeping_devs:
                 sleeping_devs = set()
+                last_temp_poll = 0.0
                 last_led_poll = 0.0
 
             if now - last_led_poll >= LED_POLL_INTERVAL:
-                temp_map = read_drivetemp_map(sleeping_devs)
+                temp_map = {k: v for k, v in cached_temp_map.items() if k not in sleeping_devs}
                 disk_states, disk_meta, hdd_slots, new_all_asleep = read_disk_topology(sleeping_devs, temp_map)
                 if new_all_asleep != all_hdds_asleep:
                     log(f"全机械盘休眠: {all_hdds_asleep} → {new_all_asleep}")

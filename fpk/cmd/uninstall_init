@@ -1,0 +1,14 @@
+#!/bin/bash
+set -u
+
+# 卸载时自动停用并清理独立守护服务、恢复风扇默认转速及电源键默认行为
+EXEC_INSTALLED="/usr/local/lib/lenovo-x1-hw/x1hw_executor.py"
+EXEC_TARGET="${TRIM_APPDEST:-/var/apps/lenovo-x1-hw/target}/src/x1hw_executor.py"
+
+if [ -f "$EXEC_INSTALLED" ]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -I "$EXEC_INSTALLED" --uninstall >/dev/null 2>&1 || true
+elif [ -f "$EXEC_TARGET" ]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -I "$EXEC_TARGET" --uninstall >/dev/null 2>&1 || true
+fi
+
+exit 0

@@ -1,0 +1,13 @@
+{
+    ".url": {
+        "lenovo-x1-hw.Application": {
+            "title": "X1 硬件助手",
+            "desc": "联想 X1 指示灯、风扇与按键管理",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "http",
+            "url": "/cgi/ThirdParty/lenovo-x1-hw/index.cgi/",
+            "allUsers": false
+        }
+    }
+}

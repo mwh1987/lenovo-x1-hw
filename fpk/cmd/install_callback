@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+APP_DIR="${TRIM_APPDEST:-/var/apps/lenovo-x1-hw/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/lenovo-x1-hw/var}"
+EXEC_SCRIPT="$APP_DIR/src/x1hw_executor.py"
+API_UID=65534
+API_GID=65534
+
+mkdir -p "$DATA_DIR"
+
+if ! OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -I "$EXEC_SCRIPT" --install "$DATA_DIR" 2>&1); then
+  MSG="部署硬件执行器失败：${OUT}"
+  echo "$MSG" >&2
+  [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$MSG" >> "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+chown -R "${API_UID}:${API_GID}" "$DATA_DIR" || true
+chmod 0755 "$DATA_DIR" || true
+[ -f "$DATA_DIR/config.json" ] && chmod 0644 "$DATA_DIR/config.json" || true
+
+[ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$OUT" >> "$TRIM_TEMP_LOGFILE"
+exit 0

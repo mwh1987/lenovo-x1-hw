@@ -1,0 +1,111 @@
+#!/bin/bash
+set -e
+
+if [ -n "${TRIM_APPDEST:-}" ] && [ -d "${TRIM_APPDEST}/src" ]; then
+  APP_DIR="${TRIM_APPDEST}"
+else
+  APP_DIR="$(cd "$(dirname "$0")/../app" && pwd)"
+fi
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/lenovo-x1-hw/var}"
+PORT="${TRIM_SERVICE_PORT:-18613}"
+PID_FILE="${DATA_DIR}/x1hw-server.pid"
+LOG_FILE="${DATA_DIR}/x1hw-server.log"
+LOG_MAX_BYTES=1048576
+API_UID=65534
+API_GID=65534
+
+mkdir -p "$DATA_DIR"
+
+is_running() {
+  if [ -f "$PID_FILE" ]; then
+    PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+ensure_data_perms() {
+  if [ "$(id -u)" -eq 0 ]; then
+    chown "${API_UID}:${API_GID}" "$DATA_DIR" 2>/dev/null || true
+    chmod 0755 "$DATA_DIR" 2>/dev/null || true
+    for f in config.json action.json x1hw-server.pid x1hw-server.log x1hw-server.log.1; do
+      if [ -e "${DATA_DIR}/${f}" ] && [ ! -L "${DATA_DIR}/${f}" ]; then
+        chown "${API_UID}:${API_GID}" "${DATA_DIR}/${f}" 2>/dev/null || true
+      fi
+    done
+  fi
+}
+
+case "${1:-}" in
+  start)
+    if is_running; then
+      exit 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "需要系统自带 python3，但未找到。" >&2
+      exit 1
+    fi
+    if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt "$LOG_MAX_BYTES" ]; then
+      mv -f "$LOG_FILE" "$LOG_FILE.1"
+    fi
+    ensure_data_perms
+    touch "$LOG_FILE" "$PID_FILE"
+    ensure_data_perms
+
+    # Web API 自动降权至 nobody:nogroup + NoNewPrivs，仅监听 127.0.0.1
+    if [ "$(id -u)" -eq 0 ] && command -v setpriv >/dev/null 2>&1; then
+      PYTHONDONTWRITEBYTECODE=1 nohup setpriv \
+        --reuid="$API_UID" --regid="$API_GID" --clear-groups --no-new-privs \
+        python3 -I "$APP_DIR/src/x1hw_server.py" \
+        --host 127.0.0.1 \
+        --port "$PORT" \
+        --data-dir "$DATA_DIR" \
+        >> "$LOG_FILE" 2>&1 &
+    else
+      PYTHONDONTWRITEBYTECODE=1 nohup python3 -I "$APP_DIR/src/x1hw_server.py" \
+        --host 127.0.0.1 \
+        --port "$PORT" \
+        --data-dir "$DATA_DIR" \
+        >> "$LOG_FILE" 2>&1 &
+    fi
+
+    echo $! > "$PID_FILE"
+    ensure_data_perms
+    sleep 1
+    if ! is_running; then
+      echo "X1 硬件助手后端启动失败，请查看 $LOG_FILE" >&2
+      rm -f "$PID_FILE"
+      exit 1
+    fi
+    ;;
+  stop)
+    if is_running; then
+      PID="$(cat "$PID_FILE")"
+      kill "$PID" 2>/dev/null || true
+      for _ in 1 2 3 4 5; do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$PID" 2>/dev/null; then
+        kill -9 "$PID" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$PID_FILE"
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+exit 0

@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+# 安装前硬件预检：防止误装到非联想 X1（IT8613E + INT3453:00）机型
+SRC_DIR=""
+for cand in \
+  "${TRIM_PKGINST_TEMP_DIR:-}/app/src" \
+  "${TRIM_APPDEST:-}/src"; do
+  if [ -f "$cand/x1hw_executor.py" ]; then
+    SRC_DIR="$cand"
+    break
+  fi
+done
+
+if ! command -v python3 >/dev/null 2>&1; then
+  MSG="安装中止：系统缺少 python3。"
+  echo "$MSG" >&2
+  [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$MSG" >> "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+if [ -n "$SRC_DIR" ]; then
+  if ! PROBE_OUT=$(PYTHONDONTWRITEBYTECODE=1 python3 -I "$SRC_DIR/x1hw_executor.py" --probe 2>&1); then
+    MSG="硬件兼容性检查未通过（仅支持联想 X1 个人云 GeminiLake + IT8613E）：${PROBE_OUT}"
+    echo "$MSG" >&2
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$MSG" >> "$TRIM_TEMP_LOGFILE"
+    exit 1
+  fi
+fi
+
+exit 0

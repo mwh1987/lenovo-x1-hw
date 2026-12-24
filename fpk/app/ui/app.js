@@ -272,10 +272,21 @@
     $("ps-state-pill").className = ps.enabled ? "status-pill pill-ok" : "status-pill pill-muted";
     $("ps-state-pill").textContent = ps.enabled ? `已启用 (${ps.poweroff_time}关 → ${ps.wake_time}开)` : "未启用";
 
+    const al = cfg.alerts || { enabled: true, poweroff_countdown: true, vbat_daytime_led: true };
+    $("al-enabled").checked = al.enabled !== false;
+    $("al-countdown").checked = al.poweroff_countdown !== false;
+    $("al-vbat").checked = al.vbat_daytime_led !== false;
+
     const bz = cfg.buzzer || { overheat_enabled: false, cpu_alarm_c: 88, hdd_alarm_c: 55, startup_beep: false };
     $("bz-overheat").checked = !!bz.overheat_enabled;
     $("bz-cpu-c").value = bz.cpu_alarm_c ?? 88;
     $("bz-hdd-c").value = bz.hdd_alarm_c ?? 55;
+    $("bz-quiet-night").checked = bz.quiet_at_night !== false;
+    $("bz-crit-night").checked = !!bz.allow_critical_at_night;
+    $("bz-raid").checked = bz.raid_beep !== false;
+    $("bz-reset").checked = bz.reset_beep !== false;
+    $("bz-locate").checked = !!bz.locate_beep;
+    $("bz-poweroff").checked = !!bz.poweroff_beep;
     $("bz-startup").checked = !!bz.startup_beep;
 
     $("btn-pwr-short").value = cfg.buttons.power_short_max_sec;
@@ -327,10 +338,21 @@
     $("ps-state-pill").textContent = cfg.power_schedule.enabled
       ? `已启用 (${cfg.power_schedule.poweroff_time}关 → ${cfg.power_schedule.wake_time}开)` : "未启用";
 
+    cfg.alerts = cfg.alerts || {};
+    cfg.alerts.enabled = $("al-enabled").checked;
+    cfg.alerts.poweroff_countdown = $("al-countdown").checked;
+    cfg.alerts.vbat_daytime_led = $("al-vbat").checked;
+
     cfg.buzzer = cfg.buzzer || {};
     cfg.buzzer.overheat_enabled = $("bz-overheat").checked;
     cfg.buzzer.cpu_alarm_c = Math.round(clampNum($("bz-cpu-c").value, 60, 98, 88));
     cfg.buzzer.hdd_alarm_c = Math.round(clampNum($("bz-hdd-c").value, 40, 70, 55));
+    cfg.buzzer.quiet_at_night = $("bz-quiet-night").checked;
+    cfg.buzzer.allow_critical_at_night = $("bz-crit-night").checked;
+    cfg.buzzer.raid_beep = $("bz-raid").checked;
+    cfg.buzzer.reset_beep = $("bz-reset").checked;
+    cfg.buzzer.locate_beep = $("bz-locate").checked;
+    cfg.buzzer.poweroff_beep = $("bz-poweroff").checked;
     cfg.buzzer.startup_beep = $("bz-startup").checked;
 
     cfg.buttons.power_short_max_sec = clampNum($("btn-pwr-short").value, 0.3, 2.0, 1.5);
@@ -757,21 +779,46 @@
 
     const statusLed = $("led-status");
     const statusSub = $("led-status-sub");
-    if (ltTarget === "status_breath" || brPreview || (!ltTarget && ledsOn && st.status_led_mode === "breath")) {
+    const alMode = st.status_alert_mode || null;
+    const alReason = st.status_alert_reason || "";
+    const keepAl = !!(cfg.night_mode && cfg.night_mode.keep_alerts);
+    const showAlNight = keepAl && alMode && alMode !== "white_blink" && alReason !== "CMOS 电池偏低";
+    if (ltTarget === "status_breath" || brPreview) {
       statusLed.className = "led-bulb breath";
-      statusSub.textContent = ltTarget ? "自检呼吸" : (brPreview ? "预览呼吸" : "呼吸中");
+      statusSub.textContent = ltTarget ? "自检呼吸" : "预览呼吸";
     } else if (ltTarget === "status_blink") {
       statusLed.className = "led-bulb white blink-fast";
       statusSub.textContent = "自检闪烁";
     } else if (ltTarget === "status_orange" || ltTarget === "all_orange") {
       statusLed.className = "led-bulb orange";
       statusSub.textContent = "自检橙灯";
-    } else if (ltTarget === "status_white" || ltTarget === "all_white" || (!ltTarget && ledsOn && st.status_led_mode === "on")) {
+    } else if (ltTarget === "status_white" || ltTarget === "all_white") {
       statusLed.className = "led-bulb white";
-      statusSub.textContent = ltTarget ? "自检白灯" : "正常";
+      statusSub.textContent = "自检白灯";
+    } else if (ltTarget) {
+      statusLed.className = "led-bulb off";
+      statusSub.textContent = "熄灭";
+    } else if (alMode === "white_blink") {
+      statusLed.className = "led-bulb white blink-slow";
+      statusSub.textContent = st.poweroff_countdown_sec ? `关机 ${st.poweroff_countdown_sec}s` : "关机倒计时";
+    } else if (alMode === "orange_fast" && (ledsOn || showAlNight)) {
+      statusLed.className = "led-bulb orange blink-fast";
+      statusSub.textContent = alReason || "严重告警";
+    } else if (alMode === "orange_slow" && (ledsOn || showAlNight)) {
+      statusLed.className = "led-bulb orange blink-slow";
+      statusSub.textContent = alReason || "阵列降级";
+    } else if (alMode === "orange_on" && (ledsOn || showAlNight)) {
+      statusLed.className = "led-bulb orange";
+      statusSub.textContent = alReason || "提示";
+    } else if (ledsOn && st.status_led_mode === "breath") {
+      statusLed.className = "led-bulb breath";
+      statusSub.textContent = "呼吸中";
+    } else if (ledsOn && st.status_led_mode === "on") {
+      statusLed.className = "led-bulb white";
+      statusSub.textContent = "正常";
     } else {
       statusLed.className = "led-bulb off";
-      statusSub.textContent = st.executor_active ? (ltTarget ? "熄灭" : (ledsOn ? "熄灭" : "夜间/关")) : "—";
+      statusSub.textContent = st.executor_active ? (ledsOn ? "熄灭" : "夜间/关") : "—";
     }
 
     const lanLed = $("led-lan");
@@ -1107,9 +1154,10 @@
     const watchIds = [
       "nm-enabled", "nm-start", "nm-end", "nm-keep-alerts",
       "sb-enabled", "sb-all-breath", "sb-poll",
+      "al-enabled", "al-countdown", "al-vbat",
       "fan-enabled", "fan-allow-zero", "fan-min-pwm", "fan-fallback-pwm", "fan-hyst", "fan-samples", "fan-poll",
       "ps-enabled", "ps-off-time", "ps-wake-time",
-      "bz-overheat", "bz-cpu-c", "bz-hdd-c", "bz-startup",
+      "bz-overheat", "bz-cpu-c", "bz-hdd-c", "bz-quiet-night", "bz-crit-night", "bz-raid", "bz-reset", "bz-locate", "bz-poweroff", "bz-startup",
       "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-rst-long",
     ];
     watchIds.forEach((id) => {

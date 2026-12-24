@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.3.0
+Version: 1.3.1
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.3.0"
+EXECUTOR_VERSION = "1.3.1"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -102,11 +102,22 @@ DEFAULT_CONFIG = {
         "wake_time": "07:30",
         "weekdays": [1, 2, 3, 4, 5, 6, 7],
     },
+    "alerts": {
+        "enabled": True,
+        "poweroff_countdown": True,
+        "vbat_daytime_led": True,
+    },
     "buzzer": {
         "overheat_enabled": False,
         "cpu_alarm_c": 88,
         "hdd_alarm_c": 55,
         "startup_beep": False,
+        "quiet_at_night": True,
+        "allow_critical_at_night": False,
+        "raid_beep": True,
+        "reset_beep": True,
+        "locate_beep": False,
+        "poweroff_beep": False,
     },
 }
 
@@ -153,9 +164,14 @@ VBAT_LOW_V = 2.70
 SLOW_INFO_INTERVAL = 30.0  # WOL / disk_idle / xunlei check cache
 
 BEEP_PRESETS = {
-    "short": (1200, 90, 1, 80),
-    "double": (1400, 90, 2, 90),
-    "alarm": (2200, 140, 3, 100),
+    "short": [(1200, 90, 0)],
+    "double": [(1400, 90, 90), (1400, 90, 0)],
+    "alarm": [(2200, 140, 100), (2200, 140, 100), (2200, 140, 0)],
+    "ok": [(1000, 75, 55), (1500, 110, 0)],
+    "fail": [(500, 320, 0)],
+    "raid": [(1600, 110, 90), (1600, 110, 0)],
+    "countdown": [(800, 80, 120), (800, 80, 0)],
+    "locate": [(1200, 50, 0)],
 }
 
 LED_TEST_TARGETS = {
@@ -302,10 +318,22 @@ def sanitize_config(raw):
             if cleaned_wd:
                 cfg["power_schedule"]["weekdays"] = cleaned_wd
 
+    if isinstance(raw.get("alerts"), dict):
+        al = raw["alerts"]
+        cfg["alerts"]["enabled"] = bool(al.get("enabled", True))
+        cfg["alerts"]["poweroff_countdown"] = bool(al.get("poweroff_countdown", True))
+        cfg["alerts"]["vbat_daytime_led"] = bool(al.get("vbat_daytime_led", True))
+
     if isinstance(raw.get("buzzer"), dict):
         bz = raw["buzzer"]
         cfg["buzzer"]["overheat_enabled"] = bool(bz.get("overheat_enabled", False))
         cfg["buzzer"]["startup_beep"] = bool(bz.get("startup_beep", False))
+        cfg["buzzer"]["quiet_at_night"] = bool(bz.get("quiet_at_night", True))
+        cfg["buzzer"]["allow_critical_at_night"] = bool(bz.get("allow_critical_at_night", False))
+        cfg["buzzer"]["raid_beep"] = bool(bz.get("raid_beep", True))
+        cfg["buzzer"]["reset_beep"] = bool(bz.get("reset_beep", True))
+        cfg["buzzer"]["locate_beep"] = bool(bz.get("locate_beep", False))
+        cfg["buzzer"]["poweroff_beep"] = bool(bz.get("poweroff_beep", False))
         try:
             cfg["buzzer"]["cpu_alarm_c"] = max(60, min(98, int(bz.get("cpu_alarm_c", 88))))
             cfg["buzzer"]["hdd_alarm_c"] = max(40, min(70, int(bz.get("hdd_alarm_c", 55))))
@@ -806,27 +834,26 @@ def beep_async(preset="short", freq_hz=None, duration_ms=None):
     if freq_hz is not None:
         freq = max(300, min(3000, int(freq_hz)))
         dur_ms = max(40, min(500, int(duration_ms if duration_ms is not None else 180)))
-        params = (freq, dur_ms, 1, 80)
+        notes = [(freq, dur_ms, 0)]
     else:
-        params = BEEP_PRESETS.get(preset, BEEP_PRESETS["short"])
+        notes = BEEP_PRESETS.get(preset, BEEP_PRESETS["short"])
     dev = find_pcspkr_dev()
     if not dev:
         return False
 
     def _run():
-        freq, dur_ms, repeat, gap_ms = params
         try:
             fd = os.open(dev, os.O_WRONLY | os.O_CLOEXEC)
         except OSError:
             return
         try:
-            for i in range(repeat):
+            for idx, (freq, dur_ms, gap_ms) in enumerate(notes):
                 ev_on = struct.pack(INPUT_EVENT_FMT, 0, 0, EV_SND, SND_TONE, freq)
                 os.write(fd, ev_on)
                 time.sleep(dur_ms / 1000.0)
                 ev_off = struct.pack(INPUT_EVENT_FMT, 0, 0, EV_SND, SND_TONE, 0)
                 os.write(fd, ev_off)
-                if i + 1 < repeat:
+                if gap_ms > 0 and idx + 1 < len(notes):
                     time.sleep(gap_ms / 1000.0)
         except OSError:
             pass
@@ -838,6 +865,25 @@ def beep_async(preset="short", freq_hz=None, duration_ms=None):
 
     threading.Thread(target=_run, daemon=True).start()
     return True
+
+
+def compute_poweroff_countdown_sec(now_dt, ps_cfg, uptime_sec):
+    if not ps_cfg.get("enabled", False) or uptime_sec < 90.0:
+        return None
+    try:
+        _, off_min = parse_hhmm(ps_cfg.get("poweroff_time", "01:00"), "01:00")
+    except ValueError:
+        return None
+    oh, om = divmod(off_min, 60)
+    allowed = set(ps_cfg.get("weekdays", [1, 2, 3, 4, 5, 6, 7]))
+    for offset in (0, 1):
+        cand = (now_dt + datetime.timedelta(days=offset)).replace(hour=oh, minute=om, second=0, microsecond=0)
+        if cand.isoweekday() not in allowed:
+            continue
+        diff = (cand - now_dt).total_seconds()
+        if 0 < diff <= 120.0:
+            return int(round(diff))
+    return None
 
 
 def read_rtc_info():
@@ -1505,6 +1551,17 @@ def main():
     sensor_fail_active = False
     fan_stall_count = 0
     fan_stall_boost = False
+    overheat_active = False
+    overheat_streak = 0
+    raid_degraded = False
+    prev_raid_degraded = False
+    last_countdown_beep_date = None
+    last_hdd_t = None
+    last_cpu_t = None
+    last_cpu_avg = None
+    cur_status_alert_mode = None
+    cur_status_alert_reason = None
+    cur_poweroff_cd = None
 
     # Interactive action overrides
     last_action_id = None
@@ -1521,6 +1578,33 @@ def main():
     rst_press_ts = None
     rst_long_fired = False
 
+    def can_beep(critical=False):
+        bz = cfg["buzzer"]
+        if in_night and bz.get("quiet_at_night", True):
+            return bool(critical and bz.get("allow_critical_at_night", False))
+        return True
+
+    def compute_status_alert():
+        al = cfg.get("alerts", {})
+        al_enabled = bool(al.get("enabled", True))
+        cd_enabled = bool(al.get("poweroff_countdown", True))
+        vbat_led = bool(al.get("vbat_daytime_led", True))
+        cd_sec = compute_poweroff_countdown_sec(
+            datetime.datetime.now(), cfg["power_schedule"], time.monotonic() - _started_mono
+        )
+        if al_enabled and (fan_stall_boost or sensor_fail_active or overheat_active):
+            reason = "风扇停转" if fan_stall_boost else ("传感器失效" if sensor_fail_active else "持续高温")
+            return "orange_fast", reason, True, cd_sec
+        if al_enabled and raid_degraded:
+            return "orange_slow", "阵列降级", True, cd_sec
+        if cd_enabled and cd_sec is not None and 0 < cd_sec <= 120:
+            return "white_blink", "关机倒计时", False, cd_sec
+        if disk_states and all(st == "absent" for st in disk_states.values()):
+            return "orange_on", "无硬盘", True, cd_sec
+        if vbat_led and cached_voltages.get("vbat_low") and not in_night:
+            return "orange_on", "CMOS 电池偏低", False, cd_sec
+        return None, None, False, cd_sec
+
     def publish_status(hdd_t=None, cpu_t=None, cpu_avg=None):
         hdd_idle_sec = None if prev_hdd_rw is None else int(max(0.0, time.monotonic() - last_hdd_io_ts))
         next_wake_epoch, next_wake_str = compute_next_wake_epoch(
@@ -1528,6 +1612,7 @@ def main():
             cfg["power_schedule"]["wake_time"],
             cfg["power_schedule"]["weekdays"],
         )
+        al_mode, al_reason, _, cd_sec = compute_status_alert()
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -1548,6 +1633,11 @@ def main():
             "leds_enabled": leds_enabled,
             "in_night_schedule": in_night,
             "status_led_mode": last_sys_white_mode,
+            "status_alert_mode": al_mode,
+            "status_alert_reason": al_reason,
+            "raid_degraded": raid_degraded,
+            "overheat_active": overheat_active,
+            "poweroff_countdown_sec": cd_sec,
             "lan_ok": lan_ok,
             "disk_states": {str(k): v for k, v in disk_states.items()},
             "disks": disk_meta,
@@ -1617,6 +1707,7 @@ def main():
                 if aid and aid != last_action_id and (time.time() - ats) < 30:
                     last_action_id = aid
                     kind = act.get("action")
+                    publish_now = True
                     if kind == "toggle_leds":
                         leds_enabled = not leds_enabled
                         log(f"界面操作: 切换指示灯 -> {'开' if leds_enabled else '关'}")
@@ -1629,6 +1720,8 @@ def main():
                         if slot in (1, 2, 3, 4, 5):
                             locate_slot = slot
                             locate_until = now + secs
+                            if cfg["buzzer"].get("locate_beep", False) and can_beep(critical=False):
+                                beep_async("locate")
                             log(f"界面操作: 定位闪烁 DISK{slot}（{int(secs)}s）")
                         elif slot is None:
                             locate_slot = None
@@ -1709,11 +1802,21 @@ def main():
                                 log("立即关机中止: 挂载 wakealarm 失败")
                                 return
                         log("界面操作: 执行安全关机")
-                        publish_status()
+                        publish_now = False
+                        publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
                         trigger_safe_poweroff()
+                    if publish_now:
+                        apply_leds(now)
+                        publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
 
     def compute_next_timeout(now):
-        if pwr_press_ts is not None or rst_press_ts is not None or now < locate_until or now < led_test_until:
+        if (
+            pwr_press_ts is not None
+            or rst_press_ts is not None
+            or now < locate_until
+            or now < led_test_until
+            or cur_status_alert_mode == "orange_fast"
+        ):
             return ACTIVE_TICK
         hb_period = cfg["standby"]["disk_heartbeat_period_sec"]
         hb_on = cfg["standby"]["disk_heartbeat_on_sec"]
@@ -1725,7 +1828,7 @@ def main():
         return IDLE_TICK
 
     def apply_leds(now):
-        nonlocal blink_phase, last_blink
+        nonlocal blink_phase, last_blink, cur_status_alert_mode, cur_status_alert_reason, cur_poweroff_cd
         if now - last_blink >= 0.5:
             blink_phase = not blink_phase
             last_blink = now
@@ -1759,6 +1862,33 @@ def main():
         loc_active = (locate_slot is not None and now < locate_until)
         br_preview = (now < breath_preview_until)
         keep_alerts = bool(cfg["night_mode"].get("keep_alerts", True))
+        al_mode, al_reason, al_critical, cd_sec = compute_status_alert()
+        cur_status_alert_mode = al_mode
+        cur_status_alert_reason = al_reason
+        cur_poweroff_cd = cd_sec
+
+        def apply_status_led(allow_normal):
+            if br_preview:
+                set_sys_led("breath", False)
+                return
+            if al_mode == "white_blink":
+                set_sys_led("blink", False)
+                return
+            if al_mode in ("orange_fast", "orange_slow", "orange_on"):
+                if allow_normal or (keep_alerts and al_critical):
+                    if al_mode == "orange_fast":
+                        set_sys_led("off", fast_blink)
+                    elif al_mode == "orange_slow":
+                        set_sys_led("off", blink_phase)
+                    else:
+                        set_sys_led("off", True)
+                    return
+            if not allow_normal:
+                set_sys_led("off", False)
+            elif all_hdds_asleep and cfg["standby"]["all_sleep_status_breath"]:
+                set_sys_led("breath", False)
+            else:
+                set_sys_led("on", False)
 
         if not leds_enabled and not br_preview:
             if not keep_alerts:
@@ -1767,7 +1897,10 @@ def main():
                 for slot, (w_pin, o_pin) in disk_pins.items():
                     w_pin.set(0)
                     o_pin.set(1 if (loc_active and slot == locate_slot and fast_blink) else 0)
-                set_sys_led("off", False)
+                if al_mode == "white_blink":
+                    set_sys_led("blink", False)
+                else:
+                    set_sys_led("off", False)
                 return
             # Night mode keeping critical alerts visible
             lan_white.set(0)
@@ -1780,7 +1913,7 @@ def main():
                     o_pin.set(1 if blink_phase else 0)
                 else:
                     o_pin.set(0)
-            set_sys_led("off", all(st == "absent" for st in disk_states.values()))
+            apply_status_led(False)
             return
 
         if lan_ok:
@@ -1812,14 +1945,7 @@ def main():
                 w_pin.set(0)
                 o_pin.set(0)
 
-        if br_preview:
-            set_sys_led("breath", False)
-        elif all(st == "absent" for st in disk_states.values()):
-            set_sys_led("off", True)
-        elif all_hdds_asleep and cfg["standby"]["all_sleep_status_breath"]:
-            set_sys_led("breath", False)
-        else:
-            set_sys_led("on", False)
+        apply_status_led(True)
 
     def get_drivetemp_cached(now):
         nonlocal cached_temp_map, last_temp_poll
@@ -1833,6 +1959,8 @@ def main():
     def update_fan(now):
         nonlocal cur_pwm, last_hdd_eff, last_cpu_eff, last_rpms
         nonlocal sensor_fail_active, fan_stall_count, fan_stall_boost
+        nonlocal overheat_active, overheat_streak, raid_degraded, prev_raid_degraded
+        nonlocal last_countdown_beep_date, last_hdd_t, last_cpu_t, last_cpu_avg
         nonlocal cached_voltages, cached_rapl, cached_cpu_mhz, cached_rtc
         nonlocal last_overheat_beep_ts, last_slow_poll, cached_wol, cached_fnos_sleep, cached_xunlei
         nonlocal prev_hdd_rw, last_hdd_io_ts, last_poweroff_date
@@ -1945,21 +2073,61 @@ def main():
                 fan_stall_count = 0
                 fan_stall_boost = False
 
-        # High-temp buzzer alert (120s cooldown)
+        # Cache last temperature snapshot for instant publish_status() on interactive actions
+        last_hdd_t = hdd_t
+        last_cpu_t = cpu_t
+        last_cpu_avg = cpu_avg
+
+        # Overheat hysteresis (2 consecutive samples to trigger, -3°C to clear)
         bz = cfg["buzzer"]
-        if bz.get("overheat_enabled", False) and (now - last_overheat_beep_ts) >= 120.0:
-            cpu_hot = (cpu_t is not None and cpu_t >= bz["cpu_alarm_c"])
-            hdd_hot = (hdd_t is not None and hdd_t >= bz["hdd_alarm_c"])
-            if cpu_hot or hdd_hot:
+        cpu_hot = (cpu_avg is not None and cpu_avg >= bz["cpu_alarm_c"])
+        hdd_hot = (hdd_t is not None and hdd_t >= bz["hdd_alarm_c"])
+        if cpu_hot or hdd_hot:
+            overheat_streak += 1
+            if overheat_streak >= 2 and not overheat_active:
+                overheat_active = True
+                log(f"高温告警触发: CPU均温={None if cpu_avg is None else round(cpu_avg,1)}°C HDD={hdd_t}°C")
+        else:
+            overheat_streak = 0
+            if overheat_active:
+                cpu_cool = (cpu_avg is None or cpu_avg <= bz["cpu_alarm_c"] - 3.0)
+                hdd_cool = (hdd_t is None or hdd_t <= bz["hdd_alarm_c"] - 3.0)
+                if cpu_cool and hdd_cool:
+                    overheat_active = False
+                    log("高温告警已解除")
+
+        # Critical thermal/hardware sound-light alert (120s cooldown)
+        if (overheat_active or fan_stall_boost or sensor_fail_active):
+            if bz.get("overheat_enabled", False) and can_beep(critical=True) and (now - last_overheat_beep_ts) >= 120.0:
                 last_overheat_beep_ts = now
                 beep_async("alarm")
-                log(f"高温蜂鸣告警: CPU={cpu_t}°C HDD={hdd_t}°C")
+                log(f"声光报警: overheat={overheat_active} stall={fan_stall_boost} sensor_fail={sensor_fail_active}")
 
-        # Scheduled power-off with wakealarm arming (cooldown >= 90s uptime to prevent loop)
+        # RAID degraded edge-triggered alert
+        cur_raid_degraded = bool(get_degraded_md_devs())
+        raid_degraded = cur_raid_degraded
+        if cur_raid_degraded and not prev_raid_degraded:
+            log("告警: 检测到 RAID 阵列降级")
+            if bz.get("raid_beep", True) and can_beep(critical=False):
+                beep_async("raid")
+        prev_raid_degraded = cur_raid_degraded
+
+        # Scheduled power-off countdown beep (last 10s, once per day) & shutdown arming
         ps = cfg["power_schedule"]
         if ps.get("enabled", False) and (now - _started_mono) >= 90.0:
             now_dt = datetime.datetime.now()
             today_str = now_dt.strftime("%Y-%m-%d")
+            cd_sec = compute_poweroff_countdown_sec(now_dt, ps, now - _started_mono)
+            if (
+                cd_sec is not None
+                and 0 < cd_sec <= 10
+                and last_countdown_beep_date != today_str
+                and bz.get("poweroff_beep", False)
+                and can_beep(critical=False)
+            ):
+                last_countdown_beep_date = today_str
+                beep_async("countdown")
+                log(f"定时关机倒计时提示音（剩余 {cd_sec}s）")
             _, off_min = parse_hhmm(ps["poweroff_time"], "01:00")
             cur_min = now_dt.hour * 60 + now_dt.minute
             if (
@@ -2088,6 +2256,8 @@ def main():
                     elif not rst_long_fired and (now - rst_press_ts >= cfg["buttons"]["reset_long_sec"]):
                         rst_long_fired = True
                         ok = safe_nmcli_reset_dhcp()
+                        if cfg["buzzer"].get("reset_beep", True):
+                            beep_async("ok" if ok else "fail")
                         lan_white.set(0)
                         lan_blue.set(0)
                         blink_pin(lan_white if ok else lan_blue, 3 if ok else 5)

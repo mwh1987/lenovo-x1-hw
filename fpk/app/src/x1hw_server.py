@@ -27,7 +27,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from x1hw_executor import DEFAULT_CONFIG, EXECUTOR_VERSION, LED_TEST_TARGETS, sanitize_config
+from x1hw_executor import BEEP_PRESETS, DEFAULT_CONFIG, EXECUTOR_VERSION, LED_TEST_TARGETS, sanitize_config
 
 MAX_BODY = 65536
 STATUS_CANDIDATES = (
@@ -327,7 +327,7 @@ def make_handler(data_dir, static_dir=None, gateway_prefix="", gateway_mode=Fals
                             return
                     else:
                         preset = body.get("preset", "short")
-                        payload["preset"] = preset if preset in ("short", "double", "alarm") else "short"
+                        payload["preset"] = preset if preset in BEEP_PRESETS else "short"
                 elif act == "poweroff_now":
                     payload["arm_next"] = bool(body.get("arm_next", True))
                 write_json_atomic(action_path, payload)

@@ -858,6 +858,11 @@ html, body {
   gap: 10px;
   margin-bottom: 10px;
 }
+.alert-switches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
 .fan-params {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1156,6 +1161,6 @@ html, body {
 }
 @media (max-width: 560px) {
   .app-shell { padding: 10px 10px 80px; }
-  .kpi-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params { grid-template-columns: 1fr; }
+  .kpi-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches { grid-template-columns: 1fr; }
   .save-bar { width: calc(100% - 20px); justify-content: space-between; border-radius: 12px; }
 }

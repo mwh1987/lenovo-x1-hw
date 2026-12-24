@@ -1,5 +1,5 @@
 appname                    = lenovo-x1-hw
-version                    = 1.3.0
+version                    = 1.3.1
 display_name               = 联想 X1 硬件助手
 desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），支持极简双主题 UI、5 盘位立面抽屉、前面板 7 灯实时镜像与单灯自检矩阵、硬盘休眠呼吸与心跳闪（含休眠静默计时与迅雷冲突诊断）、IT8613E 双曲线温控（最低 PWM 20 与通用 1.5s 起转助推，支持可选 0 RPM 停转）、wakealarm 定时开关机与 WOL 状态、电压标尺/VBAT 预警与 RAPL 功耗进度条、PC Speaker 蜂鸣器自定义频率、电源键短按切灯与 Reset 安全恢复 DHCP。
 platform                   = x86
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.3.0 全面进化：接入飞牛统一网关 Unix Socket（app.sock，零 TCP 端口，FD 传递保持 nobody:nogroup + NoNewPrivs 降权隔离，Socket 权限 0660 nobody:www-data）；补齐 admin readonly 入口限制；实测放宽风扇最低非零 PWM 至 20 并启用通用 1.5s 起转助推（静音预设 40 ≈ 470 RPM）；全新极简顶栏、浅/深/自动双主题、纯 CSS/SVG 5 盘位立面抽屉、双风扇动态旋转图标与默认折叠曲线表、电压标尺条与功耗占比条、单灯 3/5/10s 自检矩阵及 300–3000 Hz 蜂鸣器频率滑块。
+changelog                  = v1.3.1 声光联动升级：新增 STATUS 状态灯分级告警（散热紧急橙快闪、RAID 降级橙慢闪、定时关机前 2 分钟白灯硬件闪烁、可选 VBAT 电池偏低仅日间橙常亮）；升级多音调异步蜂鸣器（新增 Reset 恢复 DHCP 成败音、RAID 降级边沿双滴、关机倒计时音与寻盘确认滴，支持夜间静音时段保护与紧急告警例外开关）；修复高温告警迟滞防抖（连续 2 周期 + 3°C 回差）；修复短时 led_test 倒计时徽标刷新延迟（交互操作即时发布状态）；「电源与唤醒」页补充 BIOS Wake Up Event By [OS] 与 WOL 设置检查提示。

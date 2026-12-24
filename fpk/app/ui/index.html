@@ -293,6 +293,39 @@
           </div>
         </div>
 
+        <!-- STATUS Alert LED Linkage -->
+        <div class="card">
+          <div class="card-head tight">
+            <div>
+              <h2>STATUS 状态灯告警联动</h2>
+              <p class="muted">将内存/EC/RAID 已有状态映射为 STATUS 双色灯（白橙互斥防混光，零额外磁盘 IO）</p>
+            </div>
+          </div>
+          <div class="alert-switches">
+            <label class="switch-row compact">
+              <div>
+                <div class="field-title">严重告警橙灯闪烁</div>
+                <div class="field-desc">散热异常橙快闪；RAID 降级橙慢闪</div>
+              </div>
+              <input type="checkbox" class="switch" id="al-enabled">
+            </label>
+            <label class="switch-row compact">
+              <div>
+                <div class="field-title">关机前 2 分钟白灯闪烁</div>
+                <div class="field-desc">定时关机倒计时提醒（防误拔电）</div>
+              </div>
+              <input type="checkbox" class="switch" id="al-countdown">
+            </label>
+            <label class="switch-row compact">
+              <div>
+                <div class="field-title">VBAT 偏低日间橙灯常亮</div>
+                <div class="field-desc">&lt; 2.70V 提醒换电池（夜间自动隐藏）</div>
+              </div>
+              <input type="checkbox" class="switch" id="al-vbat">
+            </label>
+          </div>
+        </div>
+
         <!-- Instant LED Self-Test Matrix -->
         <div class="card">
           <div class="card-head">
@@ -525,7 +558,7 @@
             <div class="card-head">
               <div>
                 <h2>定时开关机（RTC wakealarm）</h2>
-                <p class="muted">已实机验证 S5 关机准时自启，无需修改 BIOS</p>
+                <p class="muted">基于 Linux RTC wakealarm；启用前请确认 BIOS 唤醒设置与 +120s 实机测试</p>
               </div>
               <span class="status-pill pill-muted" id="ps-state-pill">未启用</span>
             </div>
@@ -604,6 +637,12 @@
               <tbody id="wol-tbody"></tbody>
             </table>
           </div>
+            <div class="note-box" style="margin-top:12px;">
+              <strong>BIOS 设置提示（如无法定时开机或远程唤醒，请检查）：</strong><br>
+              1. <strong>唤醒事件来源：</strong>将 BIOS 中的 <code>Wake Up Event By</code> 设为 <strong><code>[OS]</code></strong>（唤醒事件由操作系统定义，<code>wakealarm</code> 与网卡唤醒才能按本页生效；设为 <code>[BIOS]</code> 时系统写入可能无效）。<br>
+              2. <strong>远程唤醒（WOL）：</strong>确认 BIOS 已开启 <strong>WOL / Wake On LAN / PME</strong>，且上方网口同时显示 <code>Wake-on: g</code> 与 <code>enabled</code>（不要断电或插拔网线）。<br>
+              3. <strong>首次启用必测：</strong>先点击「测试 +120s 闹钟」确认变为「已挂闹钟」，再手动关机实测一次自动开机，确认通过后再长期启用定时计划。
+            </div>
         </div>
       </section>
 
@@ -658,6 +697,52 @@
               </div>
               <label class="switch-row">
                 <div>
+                  <div class="field-title">夜间静音时段禁声</div>
+                  <div class="field-desc">跟随「夜间定时熄灯」时段静音非紧急提示音</div>
+                </div>
+                <input type="checkbox" class="switch" id="bz-quiet-night">
+              </label>
+              <label class="switch-row">
+                <div>
+                  <div class="field-title">严重散热告警突破夜间静音</div>
+                  <div class="field-desc">高温/风扇停转/传感器失效仍报警（默认关）</div>
+                </div>
+                <input type="checkbox" class="switch" id="bz-crit-night">
+              </label>
+              <div class="form-row-2">
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">RAID 降级提示音</div>
+                    <div class="field-desc">刚进入降级时响一次</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-raid">
+                </label>
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">Reset 成败提示音</div>
+                    <div class="field-desc">盲操确认 DHCP 重置</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-reset">
+                </label>
+              </div>
+              <div class="form-row-2">
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">寻盘定位确认滴</div>
+                    <div class="field-desc">启动定位时轻滴一声</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-locate">
+                </label>
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">关机前 10s 提示音</div>
+                    <div class="field-desc">轻柔双低音提醒</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-poweroff">
+                </label>
+              </div>
+              <label class="switch-row">
+                <div>
                   <div class="field-title">执行器启动提示音</div>
                   <div class="field-desc">默认关闭，避免夜间重启打扰</div>
                 </div>
@@ -669,6 +754,10 @@
                   <span class="muted">预设试响（即时）：</span>
                   <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
                   <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="ok">成功音</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="fail">失败音</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="raid">RAID</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="countdown">关机音</button>
                   <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
                 </div>
                 <div class="field" style="margin-top:8px;">

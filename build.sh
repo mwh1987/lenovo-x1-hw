@@ -131,6 +131,13 @@ try:
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "beep", "freq_hz": 5000, "duration_ms": 100}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["queued"]["freq_hz"] == 3000
 
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "beep", "preset": "ok"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["preset"] == "ok"
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}}, headers={"X-Trim-Isadmin": "true"})
+    d = json.loads(raw)
+    assert code == 200 and d["config"]["alerts"]["enabled"] is False and d["config"]["buzzer"]["reset_beep"] is True
+
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65
     print("    Unix Socket Gateway API smoke test OK")

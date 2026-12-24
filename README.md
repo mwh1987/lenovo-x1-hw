@@ -8,17 +8,17 @@
 
 ---
 
-## 界面预览（v1.3.0 实机数据 · 深色 / 浅色双主题）
+## 界面预览（v1.3.1 实机数据 · 深色 / 浅色双主题）
 
 | 总览面板 · 深色（极简顶栏 · 5 盘位立面抽屉 · 电压标尺 · RAPL 功耗条） | 总览面板 · 浅色（自动跟随系统 / 手动切换） |
 | :---: | :---: |
 | ![总览面板（深色）](docs/screenshots/overview.png) | ![总览面板（浅色）](docs/screenshots/overview-light.png) |
 
-| 灯光与休眠（心跳占空比预览 · 单灯 3/5/10s 自检矩阵） | 风扇温控（双风扇旋转 · 低至 PWM 20 · 曲线表折叠） |
+| 灯光与休眠（STATUS 告警联动 · 单灯 3/5/10s 自检矩阵） | 风扇温控（双风扇旋转 · 低至 PWM 20 · 曲线表折叠） |
 | :---: | :---: |
 | ![灯光与休眠](docs/screenshots/leds.png) | ![风扇温控](docs/screenshots/fan.png) |
 
-| 电源与唤醒（wakealarm 定时开关机 · WOL） | 按键与系统（蜂鸣器频率滑块 · 硬件自检 · 备份） |
+| 电源与唤醒（wakealarm · WOL · BIOS 唤醒提示） | 按键与系统（声光联动 · 7 种音效与频率滑块 · 备份） |
 | :---: | :---: |
 | ![电源与唤醒](docs/screenshots/power.png) | ![按键与系统](docs/screenshots/system.png) |
 
@@ -28,12 +28,14 @@
 
 ## 用户安装说明（发给同款 X1 用户）
 
-1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.3.0_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
+1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.3.1_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
 2. 打开飞牛 **应用中心 → 手动安装**，上传该 `.fpk`。
 3. 安装时飞牛会提示「第三方未签名应用」及「高权限（root）运行」确认，点击继续即可（应用会在安装前自动校验 `IT8613E` + `INT3453:00`，非联想 X1 机型会被安全拒绝）。
 4. 完成后直接从桌面打开 **「X1 硬件助手」** 使用，**无需 SSH 执行任何命令**。
 
-> **小提示**：在应用中心「停用」本应用仅关闭 Web 界面，后台风扇温控与灯控仍继续保护硬件；「卸载」应用时将自动移除服务并恢复风扇默认转速。
+> **小提示**：
+> - 在应用中心「停用」本应用仅关闭 Web 界面，后台风扇温控与灯控仍继续保护硬件；「卸载」应用时将自动移除服务并恢复风扇默认转速。
+> - **定时开机与远程唤醒（WOL）BIOS 检查**：若 S5 关机后无法定时开机或魔术包唤醒，请进入 BIOS 将 **`Wake Up Event By`** 设为 **`[OS]`**（由操作系统接管 RTC `wakealarm` 与网卡唤醒），并确认开启 **WOL / Wake On LAN / PME**；首次启用定时开关机前建议先点击页面内「测试 +120s 闹钟」并实测关机自启一次。
 
 ---
 
@@ -44,8 +46,8 @@ lenovo-x1-hw/
 ├── build.sh                  # 一键校验 + API 冒烟测试 + 打包 + 生成 SHA-256
 ├── README.md                 # 使用与构建说明
 ├── .gitignore
-├── dist/
-│   └── lenovo-x1-hw_1.3.0_x86.fpk
+└── dist/
+│   └── lenovo-x1-hw_1.3.1_x86.fpk
 └── fpk/
     ├── manifest              # 元数据（版本号、os_min_version=1.1.3100）
     ├── ICON.PNG / ICON_256.PNG
@@ -93,8 +95,8 @@ lenovo-x1-hw/
 ### 上传到 NAS
 ```bash
 scp -o UserKnownHostsFile=/dev/null \
-  dist/lenovo-x1-hw_1.3.0_x86.fpk \
-  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.3.0_x86.fpk
+  dist/lenovo-x1-hw_1.3.1_x86.fpk \
+  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.3.1_x86.fpk
 ```
 
 ---
@@ -124,6 +126,7 @@ scp -o UserKnownHostsFile=/dev/null \
 - **v1.1.1**（2026-12-24）：休眠友好优化，将 `drivetemp` 温度轮询从每 2 秒节流至每 30 秒缓存（减少 15 倍 ATA 查询，降低对机械盘休眠计时的干扰），并更新 `manifest` 仓库链接；`dist/lenovo-x1-hw_1.1.1_x86.fpk`（86 KB），`SHA-256` `0d3da3c3c3a82aa05207e662eb6b4cb195c423bf0aa73d2228ab82d1e5e2a756`。
 - **v1.2.0**（2026-12-24）：新增 `wakealarm` 定时开关机（S5 实机验证通过）与双网口 WOL 状态面板、DMI 机型三重校验（`LENOVO / CloudStorage X1 / AMI`）、IT8613E 主板电压（`AVCC3`/`3VSB`/`VBAT` 纽扣电池预警）、Intel RAPL 四域功耗与 CPU 主频、可选风扇 `0 RPM` 静音停转与 `1.5s` 起转助推、PC Speaker 蜂鸣器报警与试响、休眠静默计时与迅雷 20 分钟写入冲突提示；`dist/lenovo-x1-hw_1.2.0_x86.fpk`（95 KB），`SHA-256` `3de5da17af31c9aa590ee35f2168eb4f32d47d2b48b32f9e8e86bb462dbabbe3`。
 - **v1.3.0**（2026-12-24）：接入飞牛统一网关 Unix Socket（`/app/lenovo-x1-hw/` + `app.sock`，零 TCP 端口，`0660 nobody:www-data`，FD 传递永久降权 `nobody:nogroup + NoNewPrivs`，补齐 `control.accessPerm: "readonly"`）；实测放宽风扇最低非零 PWM 至 `20` 并启用通用 `PWM 75 / 1.5s` 起转助推（静音预设 `PWM 40 ≈ 470 RPM`）；重构极简单行顶栏、浅/深/自动双主题、5 盘位立面抽屉、电压标尺条与 RAPL 功耗进度条、双风扇动态旋转图标与默认折叠曲线表、单灯 `3/5/10s` 自检矩阵及 `300–3000 Hz` 蜂鸣器频率滑块；`dist/lenovo-x1-hw_1.3.0_x86.fpk`（103 KB），`SHA-256` `f89bf0e63ecb00dfd751575272fa744c43944bb20f1dcac81c4e2490d467912b`。
+- **v1.3.1**（2026-12-24）：新增 `STATUS` 状态灯分级告警（散热紧急橙快闪、RAID 降级橙慢闪、定时关机前 2 分钟白灯硬件闪烁、可选 `VBAT` 电池偏低仅日间橙常亮）；升级多音调异步蜂鸣器与声光联动（Reset 恢复 DHCP 成败音、RAID 降级边沿双滴、关机前 10s 轻柔双低音、寻盘定位确认滴，支持夜间静音时段保护与紧急告警例外开关）；高温告警增加迟滞防抖（连续 2 周期 + `3°C` 回差）；修复短时 `led_test` 倒计时徽标延迟刷新（交互操作即时发布状态）；「电源与唤醒」页与 README 补充 BIOS `Wake Up Event By [OS]` 与 WOL 检查提示；`dist/lenovo-x1-hw_1.3.1_x86.fpk`（107 KB），`SHA-256` `985660416985ca08ea253f48516164eb7dfb2ef9e558195e45733246364fe0dc`。
 
 ---
 

@@ -8,6 +8,24 @@
 
 ---
 
+## 界面预览（v1.2.0 实机数据）
+
+| 总览面板（前面板实时镜像 · 电压/功耗/休眠诊断 · 5 盘位寻盘 · 60 点趋势） |
+| :---: |
+| ![总览面板](docs/screenshots/overview.png) |
+
+| 灯光与休眠（夜间熄灯 · 心跳占空比预览） | 风扇温控（双曲线预览 · 0 RPM 静音停转） |
+| :---: | :---: |
+| ![灯光与休眠](docs/screenshots/leds.png) | ![风扇温控](docs/screenshots/fan.png) |
+
+| 电源与唤醒（wakealarm 定时开关机 · WOL） | 按键与系统（蜂鸣器 · 硬件自检 · 备份） |
+| :---: | :---: |
+| ![电源与唤醒](docs/screenshots/power.png) | ![按键与系统](docs/screenshots/system.png) |
+
+*(注：截图中网口 MAC 地址已脱敏处理。)*
+
+---
+
 ## 用户安装说明（发给同款 X1 用户）
 
 1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.2.0_x86.fpk`（可选核对 `.sha256` 校验文件）。

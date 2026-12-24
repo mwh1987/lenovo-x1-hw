@@ -1,33 +1,42 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="auto">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>联想 X1 硬件助手</title>
+  <script>
+    try {
+      var t = localStorage.getItem("x1hw-theme");
+      if (t === "light" || t === "dark" || t === "auto") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    } catch (_) {}
+  </script>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header -->
+    <!-- Minimal Single-Row Header -->
     <header class="topbar">
-      <div class="brand">
-        <img src="./images/icon_64.png" alt="X1" class="brand-icon">
-        <div>
-          <div class="brand-title">联想 X1 硬件助手 <span class="ver-tag" id="app-version">v1.2.0</span></div>
-          <div class="brand-sub">灯控与休眠诊断 · 双曲线温控 · 定时开关机与 WOL · 电压功耗 · 蜂鸣器 · 按键守护</div>
-        </div>
-      </div>
+      <nav class="tabs" role="tablist" aria-label="功能导航">
+        <button class="tab active" data-tab="overview" role="tab">总览</button>
+        <button class="tab" data-tab="leds" role="tab">灯光与休眠</button>
+        <button class="tab" data-tab="fan" role="tab">风扇温控</button>
+        <button class="tab" data-tab="power" role="tab">电源与唤醒</button>
+        <button class="tab" data-tab="system" role="tab">按键与系统</button>
+      </nav>
       <div class="topbar-actions">
         <span class="status-pill pill-muted" id="exec-pill">
           <span class="dot"></span>
-          <span id="exec-pill-text">正在连接...</span>
+          <span id="exec-pill-text">连接中...</span>
         </span>
+        <button class="btn btn-ghost btn-sm theme-btn" id="btn-theme" title="切换主题（自动 / 浅色 / 深色）">自动</button>
         <button class="btn btn-ghost btn-sm" id="btn-refresh" title="立即刷新状态">刷新</button>
-        <button class="btn btn-primary btn-sm" id="btn-save-top" disabled>保存配置</button>
+        <button class="btn btn-primary btn-sm" id="btn-save-top" disabled>保存</button>
       </div>
     </header>
 
-    <!-- Executor Notice Banner (shown only when not installed / outdated / conflict) -->
+    <!-- Executor Notice Banner -->
     <div id="global-banner" class="banner hidden">
       <div class="banner-content">
         <strong id="banner-title"></strong>
@@ -36,42 +45,34 @@
       <button class="btn btn-sm btn-outline" id="banner-action">查看详情</button>
     </div>
 
-    <!-- Navigation Tabs -->
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="overview" role="tab">总览面板</button>
-      <button class="tab" data-tab="leds" role="tab">灯光与休眠</button>
-      <button class="tab" data-tab="fan" role="tab">风扇温控</button>
-      <button class="tab" data-tab="power" role="tab">电源与唤醒</button>
-      <button class="tab" data-tab="system" role="tab">按键与系统</button>
-    </nav>
-
-    <!-- Main Content -->
     <main class="content">
       <!-- TAB 1: OVERVIEW -->
       <section class="tab-panel active" id="tab-overview">
-        <!-- Front Panel Live Mirror -->
+        <!-- Front Facade + 5-Bay Interactive Drawer -->
         <div class="card panel-card">
           <div class="card-head">
             <div>
-              <h2>前面板实时镜像</h2>
-              <p class="muted" id="panel-mode-desc">等待执行器状态...</p>
+              <h2>前面板与 5 盘位视图</h2>
+              <p class="muted" id="panel-mode-desc">点击任意盘位展开详情与定位；盘位白灯仅已插盘槽位可亮</p>
             </div>
             <div class="quick-actions">
               <button class="btn btn-sm btn-secondary" id="act-toggle-leds">切换指示灯</button>
               <button class="btn btn-sm btn-secondary" id="act-test-breath">预览呼吸 6s</button>
               <button class="btn btn-sm btn-secondary" id="act-fan-boost">风扇全速 30s</button>
               <button class="btn btn-sm btn-warning hidden" id="act-stop-locate">停止定位</button>
+              <button class="btn btn-sm btn-warning hidden" id="act-stop-ledtest">停止自检</button>
             </div>
           </div>
 
-          <div class="x1-chassis">
-            <div class="x1-vents" aria-hidden="true"></div>
-            <div class="x1-face">
+          <div class="x1-facade">
+            <!-- Left Control Strip -->
+            <div class="x1-side-ctrl">
               <button class="x1-pwr-btn" id="chassis-pwr" title="点击切换前面板指示灯">
                 <span class="x1-pwr-led"></span>
+                <span class="x1-pwr-txt">PWR</span>
               </button>
-              <div class="x1-leds">
-                <div class="led-item" data-led="status" id="led-status-item" title="整机状态灯">
+              <div class="x1-side-leds">
+                <div class="led-item" data-led="status" title="整机状态灯">
                   <span class="led-bulb off" id="led-status"></span>
                   <span class="led-label">STATUS</span>
                   <span class="led-sub" id="led-status-sub">—</span>
@@ -81,40 +82,24 @@
                   <span class="led-label">LAN</span>
                   <span class="led-sub" id="led-lan-sub">—</span>
                 </div>
-                <div class="led-item clickable" data-slot="1" title="点击定位闪烁 DISK1">
-                  <span class="led-bulb off" id="led-disk-1"></span>
-                  <span class="led-label">DISK1</span>
-                  <span class="led-sub" id="led-disk-sub-1">空槽</span>
-                </div>
-                <div class="led-item clickable" data-slot="2" title="点击定位闪烁 DISK2">
-                  <span class="led-bulb off" id="led-disk-2"></span>
-                  <span class="led-label">DISK2</span>
-                  <span class="led-sub" id="led-disk-sub-2">空槽</span>
-                </div>
-                <div class="led-item clickable" data-slot="3" title="点击定位闪烁 DISK3">
-                  <span class="led-bulb off" id="led-disk-3"></span>
-                  <span class="led-label">DISK3</span>
-                  <span class="led-sub" id="led-disk-sub-3">空槽</span>
-                </div>
-                <div class="led-item clickable" data-slot="4" title="点击定位闪烁 DISK4">
-                  <span class="led-bulb off" id="led-disk-4"></span>
-                  <span class="led-label">DISK4</span>
-                  <span class="led-sub" id="led-disk-sub-4">空槽</span>
-                </div>
-                <div class="led-item clickable" data-slot="5" title="点击定位闪烁 DISK5">
-                  <span class="led-bulb off" id="led-disk-5"></span>
-                  <span class="led-label">DISK5</span>
-                  <span class="led-sub" id="led-disk-sub-5">空槽</span>
-                </div>
               </div>
             </div>
-            <div class="x1-legend">
-              <span><i class="swatch white"></i>常亮正常</span>
-              <span><i class="swatch breath"></i>全盘休眠呼吸</span>
-              <span><i class="swatch pulse"></i>单盘休眠心跳</span>
-              <span><i class="swatch orange"></i>定位 / 异常</span>
-              <span><i class="swatch blue"></i>网络断开 / 重置</span>
+
+            <!-- Right 5-Bay Caddy Matrix -->
+            <div class="x1-bays" id="x1-bays">
+              <!-- Populated dynamically by app.js -->
             </div>
+          </div>
+
+          <!-- Expandable Single-Row Disk Detail Drawer -->
+          <div class="bay-drawer hidden" id="bay-drawer"></div>
+
+          <div class="x1-legend">
+            <span><i class="swatch white"></i>常亮正常</span>
+            <span><i class="swatch breath"></i>全盘休眠呼吸</span>
+            <span><i class="swatch pulse"></i>单盘休眠心跳</span>
+            <span><i class="swatch orange"></i>定位 / 异常</span>
+            <span><i class="swatch blue"></i>网络断开 / 重置</span>
           </div>
         </div>
 
@@ -134,7 +119,7 @@
             <div class="kpi-label">风扇 PWM / 转速</div>
             <div class="kpi-value" id="kpi-fan">—</div>
             <div class="kpi-bar"><div class="kpi-bar-fill" id="kpi-fan-bar"></div></div>
-            <div class="kpi-foot" id="kpi-fan-sub">tach2 / tach3</div>
+            <div class="kpi-foot" id="kpi-fan-sub">左 / 右 RPM</div>
           </div>
           <div class="card kpi">
             <div class="kpi-label">运行状态 / 封装功耗</div>
@@ -143,36 +128,29 @@
           </div>
         </div>
 
-        <!-- Extended Sensors & Standby Diagnostic Strip -->
-        <div class="card sensor-strip-card">
-          <div class="sensor-strip" id="sensor-strip"></div>
-          <div class="standby-hint hidden" id="xunlei-warning">
-            检测到 <strong>迅雷 (xunlei-pan-cli)</strong> 正在运行：它每 20 分钟会触碰存储池配额元数据，可能阻止飞牛 30 分钟自动休眠。不用下载时建议在应用中心停用迅雷。
+        <!-- Voltage Ruler Gauges + RAPL Power Bars + Standby Hint -->
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head tight">
+              <h2>主板电压标尺（IT8613E）</h2>
+              <span class="muted" id="volt-note">VBAT &lt; 2.70V 提醒更换纽扣电池</span>
+            </div>
+            <div class="gauge-list" id="voltage-gauges">
+              <div class="muted">等待电压采样...</div>
+            </div>
           </div>
-        </div>
 
-        <!-- Disk Table -->
-        <div class="card">
-          <div class="card-head">
-            <h2>盘位状态与寻盘定位</h2>
-            <span class="muted">按 PCI 物理路径映射，重启不串位</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>槽位</th>
-                  <th>设备</th>
-                  <th>型号</th>
-                  <th>容量</th>
-                  <th>类型</th>
-                  <th>温度</th>
-                  <th>状态</th>
-                  <th class="text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody id="disk-tbody"></tbody>
-            </table>
+          <div class="card">
+            <div class="card-head tight">
+              <h2>处理器域功耗（Intel RAPL）</h2>
+              <span class="muted" id="hdd-idle-badge">HDD 静默 —</span>
+            </div>
+            <div class="power-bars" id="rapl-bars">
+              <div class="muted">等待功耗采样...</div>
+            </div>
+            <div class="standby-hint hidden" id="xunlei-warning">
+              检测到 <strong>迅雷 (xunlei-pan-cli)</strong> 正在运行：它每 20 分钟会触碰存储池配额元数据，可能阻止飞牛 30 分钟自动休眠。不用下载时建议在应用中心停用迅雷。
+            </div>
           </div>
         </div>
 
@@ -306,10 +284,70 @@
 
               <div class="preset-row">
                 <span class="muted">快捷节奏：</span>
-                <button class="btn btn-xs btn-secondary" data-hb="2.5,2.0">默认柔和 (2.0s/2.5s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.5">均等闪烁 (0.5s/1.0s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.2">轻心跳闪 (0.2s/1.0s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="3.0,2.5">慢呼吸感 (2.5s/3.0s)</button>
+                <button class="btn btn-xs btn-secondary" data-hb="2.5,2.0">默认柔和 (2.0/2.5s)</button>
+                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.5">均等闪烁 (0.5/1.0s)</button>
+                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.2">轻心跳闪 (0.2/1.0s)</button>
+                <button class="btn btn-xs btn-secondary" data-hb="3.0,2.5">慢呼吸感 (2.5/3.0s)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Instant LED Self-Test Matrix -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>指示灯自检矩阵（即时生效，无需保存）</h2>
+              <p class="muted">用于排查前面板灯珠与背板走线；盘位白灯仅已插盘槽位可亮，橙灯空槽亦可测试</p>
+            </div>
+            <div class="quick-actions">
+              <div class="seg-group" id="led-test-dur" role="group" aria-label="自检时长">
+                <button type="button" class="seg-btn" data-dur="3">3 秒</button>
+                <button type="button" class="seg-btn active" data-dur="5">5 秒</button>
+                <button type="button" class="seg-btn" data-dur="10">10 秒</button>
+              </div>
+              <button class="btn btn-xs btn-warning hidden" id="btn-ledtest-stop">停止自检</button>
+            </div>
+          </div>
+
+          <div class="test-matrix">
+            <div class="test-row">
+              <span class="test-group-label">整机与网络</span>
+              <div class="test-btns">
+                <button class="btn btn-xs btn-secondary" data-ledtest="status_white">STATUS 白常亮</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="status_breath">STATUS 呼吸</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="status_blink">STATUS 闪烁</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="status_orange">STATUS 橙灯</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="lan_white">LAN 白灯</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="lan_blue">LAN 蓝灯</button>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="test-group-label">盘位白灯（已插盘）</span>
+              <div class="test-btns">
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk1_white">DISK1 白</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk2_white">DISK2 白</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk3_white">DISK3 白</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk4_white">DISK4 白</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk5_white">DISK5 白</button>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="test-group-label">盘位橙灯（空槽可测）</span>
+              <div class="test-btns">
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk1_orange">DISK1 橙</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk2_orange">DISK2 橙</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk3_orange">DISK3 橙</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk4_orange">DISK4 橙</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="disk5_orange">DISK5 橙</button>
+              </div>
+            </div>
+            <div class="test-row">
+              <span class="test-group-label">全局联动</span>
+              <div class="test-btns">
+                <button class="btn btn-xs btn-secondary" data-ledtest="all_white">全亮白灯</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="all_orange">全亮告警色</button>
+                <button class="btn btn-xs btn-secondary" data-ledtest="all_off">全部熄灭</button>
               </div>
             </div>
           </div>
@@ -321,37 +359,99 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>IT8613E 智能温控</h2>
-              <p class="muted">取 HDD 与 CPU 两路曲线的较大值作为目标 PWM，支持回差防抖与停转兜底</p>
+              <h2>IT8613E 智能双曲线温控</h2>
+              <p class="muted">实测 PWM 20 可稳转、PWM 40 ≈ 470 RPM；冷启至 &lt; 65 时自动执行 PWM 75 / 1.5s 起转助推</p>
             </div>
             <div class="preset-row">
-              <span class="muted">曲线预设：</span>
-              <button class="btn btn-sm btn-secondary" data-fan-preset="zero">极静停转</button>
-              <button class="btn btn-sm btn-secondary" data-fan-preset="quiet">静音</button>
-              <button class="btn btn-sm btn-secondary" data-fan-preset="balanced">均衡</button>
-              <button class="btn btn-sm btn-secondary" data-fan-preset="cool">强冷</button>
+              <span class="muted">预设：</span>
+              <button class="btn btn-xs btn-secondary" data-fan-preset="zero">极静停转</button>
+              <button class="btn btn-xs btn-secondary" data-fan-preset="quiet">静音 (40)</button>
+              <button class="btn btn-xs btn-secondary" data-fan-preset="balanced">均衡 (55)</button>
+              <button class="btn btn-xs btn-secondary" data-fan-preset="cool">强冷 (85)</button>
             </div>
           </div>
 
           <div class="fan-flags" id="fan-flags"></div>
 
-          <div class="fan-params">
+          <!-- Dual Spinning SVG Fans + Curve Preview Hero -->
+          <div class="fan-hero">
+            <div class="fan-rotors-panel">
+              <div class="fan-rotors">
+                <div class="rotor-box">
+                  <svg class="fan-svg" id="fan-svg-left" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle cx="32" cy="32" r="29" class="fan-ring"/>
+                    <g class="fan-blades" id="fan-blades-left">
+                      <path d="M32 32 C26 20 26 9 34 8 C40 8 42 18 32 32 Z"/>
+                      <path d="M32 32 C44 26 55 26 56 34 C56 40 46 42 32 32 Z"/>
+                      <path d="M32 32 C38 44 38 55 30 56 C24 56 22 46 32 32 Z"/>
+                      <path d="M32 32 C20 38 9 38 8 30 C8 24 18 22 32 32 Z"/>
+                      <circle cx="32" cy="32" r="7" class="fan-hub"/>
+                    </g>
+                  </svg>
+                  <div class="rotor-label">左风扇 (tach2)</div>
+                  <div class="rotor-rpm" id="fan-rpm-left">— RPM</div>
+                </div>
+                <div class="rotor-box">
+                  <svg class="fan-svg" id="fan-svg-right" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle cx="32" cy="32" r="29" class="fan-ring"/>
+                    <g class="fan-blades" id="fan-blades-right">
+                      <path d="M32 32 C26 20 26 9 34 8 C40 8 42 18 32 32 Z"/>
+                      <path d="M32 32 C44 26 55 26 56 34 C56 40 46 42 32 32 Z"/>
+                      <path d="M32 32 C38 44 38 55 30 56 C24 56 22 46 32 32 Z"/>
+                      <path d="M32 32 C20 38 9 38 8 30 C8 24 18 22 32 32 Z"/>
+                      <circle cx="32" cy="32" r="7" class="fan-hub"/>
+                    </g>
+                  </svg>
+                  <div class="rotor-label">右风扇 (tach3)</div>
+                  <div class="rotor-rpm" id="fan-rpm-right">— RPM</div>
+                </div>
+              </div>
+              <div class="fan-pwm-readout">
+                <div class="field-head">
+                  <span class="muted">当前占空比</span>
+                  <span class="mono" id="fan-pwm-label">—</span>
+                </div>
+                <div class="kpi-bar"><div class="kpi-bar-fill" id="fan-hero-bar"></div></div>
+                <button class="btn btn-xs btn-secondary fan-boost-btn" id="act-fan-boost-tab">风扇全速 30s</button>
+              </div>
+            </div>
+
+            <div class="fan-curve-panel">
+              <div class="field-head curve-head-row">
+                <span class="muted" id="curve-live-target">移动鼠标至图表可查看任意温度对应的 PWM</span>
+                <div class="chart-legend inline">
+                  <span><i class="line-key hdd"></i>HDD</span>
+                  <span><i class="line-key cpu"></i>CPU</span>
+                  <span><i class="line-key min"></i>下限/兜底</span>
+                </div>
+              </div>
+              <div class="chart-box tall" id="curve-chart-wrap">
+                <svg id="curve-svg" viewBox="0 0 760 260" preserveAspectRatio="none"></svg>
+                <div class="chart-tooltip hidden" id="curve-tooltip"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Parameters (2 switches + 5 numeric fields, balanced grid) -->
+          <div class="fan-switches">
             <label class="switch-row compact">
               <div>
                 <div class="field-title">接管风扇控制</div>
-                <div class="field-desc">若检测到内核 it87 模块将自动让权</div>
+                <div class="field-desc">检测到内核 it87 模块自动让权</div>
               </div>
               <input type="checkbox" class="switch" id="fan-enabled">
             </label>
             <label class="switch-row compact">
               <div>
                 <div class="field-title">允许 0 RPM 静音停转</div>
-                <div class="field-desc">起转低速时自动助推 1.5s</div>
+                <div class="field-desc">低温可完全静止，低速起转自动 PWM 75 / 1.5s 助推</div>
               </div>
               <input type="checkbox" class="switch" id="fan-allow-zero">
             </label>
+          </div>
+          <div class="fan-params">
             <label class="field">
-              <span class="field-title" id="fan-min-label">最低 PWM (50–255)</span>
+              <span class="field-title" id="fan-min-label">最低 PWM (20–255)</span>
               <input type="number" class="input" id="fan-min-pwm" min="0" max="255" step="1">
             </label>
             <label class="field">
@@ -371,62 +471,50 @@
               <input type="number" class="input" id="fan-poll" min="3" max="60" step="1">
             </label>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>双曲线可视化预览</h2>
-              <p class="muted" id="curve-live-target">移动鼠标至图表可查看任意温度对应的 PWM</p>
-            </div>
-            <div class="chart-legend inline">
-              <span><i class="line-key hdd"></i>HDD 曲线</span>
-              <span><i class="line-key cpu"></i>CPU 曲线</span>
-              <span><i class="line-key min"></i>最低 / 兜底线</span>
-            </div>
-          </div>
-          <div class="chart-box tall" id="curve-chart-wrap">
-            <svg id="curve-svg" viewBox="0 0 760 280" preserveAspectRatio="none"></svg>
-            <div class="chart-tooltip hidden" id="curve-tooltip"></div>
-          </div>
-        </div>
+          <!-- Default-Collapsed Curve Node Tables -->
+          <details class="adv-details curve-details">
+            <summary>自定义温控曲线节点（HDD / CPU）</summary>
+            <div class="adv-body">
+              <div class="two-col">
+                <div class="sub-panel">
+                  <div class="card-head tight">
+                    <h2>机械盘温度曲线 (HDD)</h2>
+                    <button class="btn btn-xs btn-secondary" id="add-hdd-point">+ 添加节点</button>
+                  </div>
+                  <table class="data-table curve-table">
+                    <thead>
+                      <tr>
+                        <th>温度 (°C)</th>
+                        <th id="hdd-pwm-th">PWM (20–255)</th>
+                        <th>占比</th>
+                        <th class="text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="hdd-curve-tbody"></tbody>
+                  </table>
+                </div>
 
-        <div class="two-col">
-          <div class="card">
-            <div class="card-head">
-              <h2>机械盘温度曲线 (HDD)</h2>
-              <button class="btn btn-xs btn-secondary" id="add-hdd-point">+ 添加节点</button>
+                <div class="sub-panel">
+                  <div class="card-head tight">
+                    <h2>处理器温度曲线 (CPU)</h2>
+                    <button class="btn btn-xs btn-secondary" id="add-cpu-point">+ 添加节点</button>
+                  </div>
+                  <table class="data-table curve-table">
+                    <thead>
+                      <tr>
+                        <th>温度 (°C)</th>
+                        <th id="cpu-pwm-th">PWM (20–255)</th>
+                        <th>占比</th>
+                        <th class="text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="cpu-curve-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
             </div>
-            <table class="data-table curve-table">
-              <thead>
-                <tr>
-                  <th>温度 (°C)</th>
-                  <th>PWM (50–255)</th>
-                  <th>占比</th>
-                  <th class="text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody id="hdd-curve-tbody"></tbody>
-            </table>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h2>处理器温度曲线 (CPU)</h2>
-              <button class="btn btn-xs btn-secondary" id="add-cpu-point">+ 添加节点</button>
-            </div>
-            <table class="data-table curve-table">
-              <thead>
-                <tr>
-                  <th>温度 (°C)</th>
-                  <th>PWM (50–255)</th>
-                  <th>占比</th>
-                  <th class="text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody id="cpu-curve-tbody"></tbody>
-            </table>
-          </div>
+          </details>
         </div>
       </section>
 
@@ -575,11 +663,24 @@
                 </div>
                 <input type="checkbox" class="switch" id="bz-startup">
               </label>
-              <div class="preset-row">
-                <span class="muted">蜂鸣器试响：</span>
-                <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
-                <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
-                <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
+
+              <div class="beep-tester">
+                <div class="preset-row">
+                  <span class="muted">预设试响（即时）：</span>
+                  <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
+                  <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
+                </div>
+                <div class="field" style="margin-top:8px;">
+                  <div class="field-head">
+                    <span class="field-title">自定义频率试响（300–3000 Hz）</span>
+                    <span class="mono" id="bz-freq-val">1200 Hz</span>
+                  </div>
+                  <div class="range-pair">
+                    <input type="range" id="bz-freq-range" min="300" max="3000" step="50" value="1200">
+                    <button class="btn btn-xs btn-secondary" id="btn-beep-custom">试响</button>
+                  </div>
+                </div>
               </div>
 
               <div class="note-box">
@@ -596,7 +697,7 @@
             </div>
             <div class="sys-badges" id="sys-env-badges"></div>
             <div class="note-box sys-note">
-              应用中心已自动托管底层服务，<strong>无需 SSH 操作</strong>。在应用中心「停用」本应用仅关闭 Web 界面，后台温控与灯控仍继续守护硬件；「卸载」应用时将自动清理服务并恢复风扇默认转速。
+              已接入飞牛<strong>统一网关 Unix Socket</strong>（零 TCP 端口），Web 服务以 <code>nobody</code> + <code>NoNewPrivs</code> 运行。应用中心「停用」仅关闭 Web 界面，后台温控与灯控继续守护硬件；「卸载」时自动清理服务并恢复风扇默认转速。
             </div>
             <div class="hw-meta-grid" id="hw-meta-grid"></div>
 
@@ -650,7 +751,7 @@
 
     <footer class="app-footer">
       <span id="footer-info">联想 X1 硬件助手 · 仅适配 GeminiLake + IT8613E</span>
-      <span id="footer-priv">Web API 降权保护</span>
+      <span id="footer-priv">统一网关 · API 降权保护</span>
     </footer>
 
     <!-- Sticky Save Bar (when dirty) -->
@@ -662,7 +763,6 @@
       </div>
     </div>
 
-    <!-- Toast Container -->
     <div class="toast-wrap" id="toast-wrap"></div>
   </div>
 

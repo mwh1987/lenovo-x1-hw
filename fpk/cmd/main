@@ -7,7 +7,9 @@ else
   APP_DIR="$(cd "$(dirname "$0")/../app" && pwd)"
 fi
 DATA_DIR="${TRIM_PKGVAR:-/var/apps/lenovo-x1-hw/var}"
-PORT="${TRIM_SERVICE_PORT:-18613}"
+UI_DIR="${APP_DIR}/ui"
+SOCKET_PATH="${APP_DIR}/app.sock"
+GATEWAY_PREFIX="/app/lenovo-x1-hw"
 PID_FILE="${DATA_DIR}/x1hw-server.pid"
 LOG_FILE="${DATA_DIR}/x1hw-server.log"
 LOG_MAX_BYTES=1048576
@@ -53,30 +55,68 @@ case "${1:-}" in
     ensure_data_perms
     touch "$LOG_FILE" "$PID_FILE"
     ensure_data_perms
+    rm -f "$SOCKET_PATH"
 
-    # Web API 自动降权至 nobody:nogroup + NoNewPrivs，仅监听 127.0.0.1
+    # 飞牛统一网关 Unix Socket + FD 传递最小权限启动：
+    # root 仅在毫秒级绑定 app.sock (nobody:www-data, 0660)，随即 exec setpriv
+    # 将整个 Python Web 服务进程永久降权为 nobody:nogroup + NoNewPrivs
     if [ "$(id -u)" -eq 0 ] && command -v setpriv >/dev/null 2>&1; then
-      PYTHONDONTWRITEBYTECODE=1 nohup setpriv \
-        --reuid="$API_UID" --regid="$API_GID" --clear-groups --no-new-privs \
-        python3 -I "$APP_DIR/src/x1hw_server.py" \
-        --host 127.0.0.1 \
-        --port "$PORT" \
-        --data-dir "$DATA_DIR" \
+      PYTHONDONTWRITEBYTECODE=1 nohup python3 -I -c '
+import grp, os, socket, sys
+sock_path, server_py, data_dir, ui_dir, prefix, uid_s, gid_s = sys.argv[1:8]
+uid, gid = int(uid_s), int(gid_s)
+try:
+    gw_gid = grp.getgrnam("www-data").gr_gid
+except KeyError:
+    gw_gid = 0
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sock_path)
+os.chown(sock_path, uid, gw_gid)
+os.chmod(sock_path, 0o660)
+s.listen(64)
+fd = s.fileno()
+os.set_inheritable(fd, True)
+setpriv = "/usr/bin/setpriv"
+if not os.path.exists(setpriv):
+    setpriv = "/bin/setpriv"
+os.execv(setpriv, [
+    setpriv,
+    f"--reuid={uid}",
+    f"--regid={gid}",
+    "--clear-groups",
+    "--no-new-privs",
+    "/usr/bin/python3",
+    "-I",
+    server_py,
+    "--listen-fd", str(fd),
+    "--data-dir", data_dir,
+    "--static-dir", ui_dir,
+    "--gateway-prefix", prefix,
+])
+' "$SOCKET_PATH" "$APP_DIR/src/x1hw_server.py" "$DATA_DIR" "$UI_DIR" "$GATEWAY_PREFIX" "$API_UID" "$API_GID" \
         >> "$LOG_FILE" 2>&1 &
     else
       PYTHONDONTWRITEBYTECODE=1 nohup python3 -I "$APP_DIR/src/x1hw_server.py" \
-        --host 127.0.0.1 \
-        --port "$PORT" \
+        --socket "$SOCKET_PATH" \
         --data-dir "$DATA_DIR" \
+        --static-dir "$UI_DIR" \
+        --gateway-prefix "$GATEWAY_PREFIX" \
         >> "$LOG_FILE" 2>&1 &
     fi
 
     echo $! > "$PID_FILE"
     ensure_data_perms
-    sleep 1
-    if ! is_running; then
-      echo "X1 硬件助手后端启动失败，请查看 $LOG_FILE" >&2
-      rm -f "$PID_FILE"
+    for _ in 1 2 3 4 5; do
+      if is_running && [ -S "$SOCKET_PATH" ]; then
+        exit 0
+      fi
+      sleep 0.3
+    done
+    if ! is_running || [ ! -S "$SOCKET_PATH" ]; then
+      echo "X1 硬件助手网关服务启动失败，请查看 $LOG_FILE" >&2
+      rm -f "$PID_FILE" "$SOCKET_PATH"
       exit 1
     fi
     ;;
@@ -92,10 +132,10 @@ case "${1:-}" in
         kill -9 "$PID" 2>/dev/null || true
       fi
     fi
-    rm -f "$PID_FILE"
+    rm -f "$PID_FILE" "$SOCKET_PATH"
     ;;
   status)
-    if is_running; then
+    if is_running && [ -S "$SOCKET_PATH" ]; then
       exit 0
     fi
     exit 3

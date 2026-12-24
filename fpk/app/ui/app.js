@@ -1,30 +1,32 @@
 (() => {
   "use strict";
 
+  const MIN_NONZERO_PWM = 20;
+
   const FAN_PRESETS = {
     zero: {
       allow_zero_rpm: true,
       min_pwm: 0,
       fallback_pwm: 100,
       hysteresis_c: 3.0,
-      hdd_curve: [[34, 0], [38, 65], [44, 100], [50, 150], [55, 200], [58, 255]],
-      cpu_curve: [[48, 0], [54, 65], [60, 110], [68, 150], [76, 200], [82, 255]],
+      hdd_curve: [[34, 0], [38, 40], [44, 85], [50, 140], [55, 200], [58, 255]],
+      cpu_curve: [[48, 0], [54, 40], [60, 95], [68, 145], [76, 200], [82, 255]],
     },
     quiet: {
       allow_zero_rpm: false,
-      min_pwm: 60,
+      min_pwm: 40,
       fallback_pwm: 100,
       hysteresis_c: 2.5,
-      hdd_curve: [[34, 60], [45, 95], [48, 120], [52, 160], [56, 210], [60, 255]],
-      cpu_curve: [[48, 60], [58, 95], [64, 120], [72, 160], [78, 210], [84, 255]],
+      hdd_curve: [[34, 40], [42, 65], [46, 100], [50, 150], [55, 205], [58, 255]],
+      cpu_curve: [[48, 40], [56, 70], [64, 115], [72, 160], [78, 210], [84, 255]],
     },
     balanced: {
       allow_zero_rpm: false,
-      min_pwm: 65,
+      min_pwm: 55,
       fallback_pwm: 100,
       hysteresis_c: 2.0,
-      hdd_curve: [[32, 65], [44, 100], [45, 110], [50, 150], [55, 200], [58, 255]],
-      cpu_curve: [[45, 65], [54, 100], [55, 110], [65, 150], [75, 200], [82, 255]],
+      hdd_curve: [[32, 55], [42, 85], [46, 115], [50, 155], [55, 205], [58, 255]],
+      cpu_curve: [[45, 55], [54, 90], [60, 125], [68, 165], [75, 210], [82, 255]],
     },
     cool: {
       allow_zero_rpm: false,
@@ -44,6 +46,9 @@
     5: "内置板载 SATA",
   };
 
+  const THEME_CYCLE = ["auto", "light", "dark"];
+  const THEME_LABEL = { auto: "自动", light: "浅色", dark: "深色" };
+
   const state = {
     latest: null,
     draftConfig: null,
@@ -53,6 +58,8 @@
     chassisHbTimer: null,
     sleepingLedSlots: [],
     activeTab: "overview",
+    selectedSlot: null,
+    ledTestDuration: 5,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -68,28 +75,37 @@
       el.style.opacity = "0";
       el.style.transition = "opacity 0.2s";
       setTimeout(() => el.remove(), 220);
-    }, 3000);
+    }, 2800);
+  }
+
+  function applyTheme(mode) {
+    const valid = THEME_CYCLE.includes(mode) ? mode : "auto";
+    document.documentElement.setAttribute("data-theme", valid);
+    try { localStorage.setItem("x1hw-theme", valid); } catch (_) {}
+    const btn = $("btn-theme");
+    if (btn) btn.textContent = THEME_LABEL[valid];
+  }
+
+  function apiBase() {
+    const p = window.location.pathname || "/";
+    return p.endsWith("/") ? "./api/" : `${p}/api/`;
   }
 
   async function apiGet(path) {
-    const res = await fetch(`./api/${path}`, { cache: "no-store" });
+    const res = await fetch(`${apiBase()}${path}`, { cache: "no-store" });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
 
   async function apiPost(path, body) {
-    const res = await fetch(`./api/${path}`, {
+    const res = await fetch(`${apiBase()}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
 
@@ -99,6 +115,12 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function clampNum(v, lo, hi, fallback) {
+    const n = parseFloat(v);
+    if (Number.isNaN(n)) return fallback;
+    return Math.max(lo, Math.min(hi, n));
   }
 
   function isNightTimeNow(offStart, offEnd) {
@@ -122,12 +144,8 @@
 
   function switchTab(name) {
     state.activeTab = name;
-    document.querySelectorAll(".tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === name);
-    });
-    document.querySelectorAll(".tab-panel").forEach((sec) => {
-      sec.classList.toggle("active", sec.id === `tab-${name}`);
-    });
+    document.querySelectorAll(".tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === name));
+    document.querySelectorAll(".tab-panel").forEach((sec) => sec.classList.toggle("active", sec.id === `tab-${name}`));
     if (name === "fan") renderCurveChart();
     if (name === "overview") renderTrendChart();
   }
@@ -135,10 +153,7 @@
   function copyText(text, okMsg = "已复制到剪贴板") {
     if (!text) return;
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(
-        () => toast(okMsg, "ok"),
-        () => fallbackCopy(text, okMsg)
-      );
+      navigator.clipboard.writeText(text).then(() => toast(okMsg, "ok"), () => fallbackCopy(text, okMsg));
     } else {
       fallbackCopy(text, okMsg);
     }
@@ -177,9 +192,21 @@
     return sorted[sorted.length - 1][1];
   }
 
+  function formatUptime(sec) {
+    if (sec == null || Number.isNaN(sec)) return "—";
+    const s = Math.max(0, Math.floor(sec));
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return `${d}天 ${h}小时 ${m}分`;
+    if (h > 0) return `${h}小时 ${m}分`;
+    if (m > 0) return `${m}分 ${s % 60}秒`;
+    return `${s}秒`;
+  }
+
   function updateHeartbeatPreview() {
     const period = Math.max(0.5, Math.min(10, parseFloat($("sb-period").value) || 2.5));
-    let onSec = Math.max(0.1, Math.min(period - 0.1, parseFloat($("sb-on").value) || 2.0));
+    const onSec = Math.max(0.1, Math.min(period - 0.1, parseFloat($("sb-on").value) || 2.0));
     const offSec = Math.max(0.1, period - onSec);
     const pct = Math.round((onSec / period) * 100);
 
@@ -198,6 +225,13 @@
     };
     tick();
     state.hbPreviewTimer = setInterval(tick, 80);
+  }
+
+  function updateFanMinLabels() {
+    const allowZero = !!state.draftConfig?.fan?.allow_zero_rpm;
+    $("fan-min-label").textContent = allowZero ? `最低 PWM (0 或 ${MIN_NONZERO_PWM}–255)` : `最低 PWM (${MIN_NONZERO_PWM}–255)`;
+    $("hdd-pwm-th").textContent = allowZero ? `PWM (0/${MIN_NONZERO_PWM}–255)` : `PWM (${MIN_NONZERO_PWM}–255)`;
+    $("cpu-pwm-th").textContent = allowZero ? `PWM (0/${MIN_NONZERO_PWM}–255)` : `PWM (${MIN_NONZERO_PWM}–255)`;
   }
 
   function syncDraftToForm() {
@@ -220,7 +254,7 @@
 
     $("fan-enabled").checked = !!cfg.fan.enabled;
     $("fan-allow-zero").checked = !!cfg.fan.allow_zero_rpm;
-    $("fan-min-label").textContent = cfg.fan.allow_zero_rpm ? "最低 PWM (0 或 50–255)" : "最低 PWM (50–255)";
+    updateFanMinLabels();
     $("fan-min-pwm").value = cfg.fan.min_pwm;
     $("fan-fallback-pwm").value = cfg.fan.fallback_pwm;
     $("fan-hyst").value = cfg.fan.hysteresis_c;
@@ -274,9 +308,9 @@
 
     cfg.fan.enabled = $("fan-enabled").checked;
     cfg.fan.allow_zero_rpm = $("fan-allow-zero").checked;
-    $("fan-min-label").textContent = cfg.fan.allow_zero_rpm ? "最低 PWM (0 或 50–255)" : "最低 PWM (50–255)";
+    updateFanMinLabels();
     const rawMin = Math.round(clampNum($("fan-min-pwm").value, 0, 255, 65));
-    cfg.fan.min_pwm = (cfg.fan.allow_zero_rpm && rawMin < 50) ? 0 : Math.max(50, Math.min(255, rawMin));
+    cfg.fan.min_pwm = (cfg.fan.allow_zero_rpm && rawMin < MIN_NONZERO_PWM) ? 0 : Math.max(MIN_NONZERO_PWM, Math.min(255, rawMin));
     cfg.fan.fallback_pwm = Math.round(clampNum($("fan-fallback-pwm").value, 80, 255, 100));
     cfg.fan.hysteresis_c = clampNum($("fan-hyst").value, 0, 10, 2.0);
     cfg.fan.cpu_avg_samples = Math.round(clampNum($("fan-samples").value, 1, 10, 3));
@@ -308,12 +342,6 @@
     renderCurveChart();
   }
 
-  function clampNum(v, lo, hi, fallback) {
-    const n = parseFloat(v);
-    if (Number.isNaN(n)) return fallback;
-    return Math.max(lo, Math.min(hi, n));
-  }
-
   function updateNightBadge() {
     const pill = $("night-state-pill");
     const cfg = state.draftConfig;
@@ -330,7 +358,7 @@
   function renderCurveTable(kind) {
     const tbody = $(`${kind}-curve-tbody`);
     const pts = state.draftConfig.fan[`${kind}_curve`];
-    const minP = state.draftConfig.fan.allow_zero_rpm ? 0 : 50;
+    const minP = state.draftConfig.fan.allow_zero_rpm ? 0 : MIN_NONZERO_PWM;
     tbody.innerHTML = "";
     pts.forEach((pt, idx) => {
       const tr = document.createElement("tr");
@@ -345,23 +373,94 @@
     });
   }
 
-  function formatUptime(sec) {
-    if (sec == null || Number.isNaN(sec)) return "—";
-    const s = Math.max(0, Math.floor(sec));
-    const d = Math.floor(s / 86400);
-    const h = Math.floor((s % 86400) / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    if (d > 0) return `${d}天 ${h}小时 ${m}分`;
-    if (h > 0) return `${h}小时 ${m}分`;
-    if (m > 0) return `${m}分 ${s % 60}秒`;
-    return `${s}秒`;
+  function renderVoltageGauges(voltages) {
+    const wrap = $("voltage-gauges");
+    const items = [
+      { key: "avcc3_v", label: "AVCC3 (3.3V 主供电)", min: 2.9, max: 3.7, okLo: 3.13, okHi: 3.47, warnBelow: null },
+      { key: "vsb3_v", label: "3VSB (3.3V 待机)", min: 2.9, max: 3.7, okLo: 3.13, okHi: 3.47, warnBelow: null },
+      { key: "vbat_v", label: "CMOS 纽扣电池 (VBAT)", min: 2.2, max: 3.5, okLo: 2.75, okHi: 3.4, warnBelow: 2.70 },
+    ];
+    const rows = items.filter((it) => voltages[it.key] != null).map((it) => {
+      const val = voltages[it.key];
+      const pct = Math.max(0, Math.min(100, ((val - it.min) / (it.max - it.min)) * 100));
+      const okLeft = ((it.okLo - it.min) / (it.max - it.min)) * 100;
+      const okWidth = ((it.okHi - it.okLo) / (it.max - it.min)) * 100;
+      const isLow = it.warnBelow != null && val < it.warnBelow;
+      const warnHtml = it.warnBelow != null
+        ? `<div class="gauge-zone-warn" style="width:${(((it.warnBelow - it.min) / (it.max - it.min)) * 100).toFixed(1)}%"></div>`
+        : "";
+      return `
+        <div class="gauge-item">
+          <div class="gauge-top">
+            <span class="gauge-name">${it.label}</span>
+            <span class="gauge-val ${isLow ? "danger" : ""}">${val.toFixed(2)} V${isLow ? " · 偏低" : ""}</span>
+          </div>
+          <div class="gauge-track">
+            ${warnHtml}
+            <div class="gauge-zone-ok" style="left:${okLeft.toFixed(1)}%;width:${okWidth.toFixed(1)}%"></div>
+            <div class="gauge-needle ${isLow ? "danger" : ""}" style="left:${pct.toFixed(1)}%"></div>
+          </div>
+          <div class="gauge-scale">
+            <span>${it.min.toFixed(1)}V</span>
+            <span>${it.warnBelow ? `告警 ${it.warnBelow.toFixed(2)}V` : `正常 ${it.okLo.toFixed(2)}–${it.okHi.toFixed(2)}V`}</span>
+            <span>${it.max.toFixed(1)}V</span>
+          </div>
+        </div>
+      `;
+    });
+    wrap.innerHTML = rows.length ? rows.join("") : '<div class="muted">等待电压采样...</div>';
+  }
+
+  function renderRaplBars(rapl) {
+    const wrap = $("rapl-bars");
+    const ceiling = Math.max(6.0, (rapl.package_w || 0) * 1.25);
+    const items = [
+      { key: "package_w", label: "PKG 封装", cls: "pkg" },
+      { key: "core_w", label: "Core 核心", cls: "core" },
+      { key: "uncore_w", label: "iGPU 核显", cls: "uncore" },
+      { key: "dram_w", label: "DRAM 内存", cls: "dram" },
+    ];
+    const rows = items.filter((it) => rapl[it.key] != null).map((it) => {
+      const val = rapl[it.key];
+      const pct = Math.max(2, Math.min(100, (val / ceiling) * 100));
+      return `
+        <div class="pbar-row">
+          <span class="pbar-label">${it.label}</span>
+          <div class="pbar-track"><div class="pbar-fill ${it.cls}" style="width:${pct.toFixed(1)}%"></div></div>
+          <span class="pbar-val">${val.toFixed(2)} W</span>
+        </div>
+      `;
+    });
+    wrap.innerHTML = rows.length ? rows.join("") : '<div class="muted">等待功耗采样...</div>';
+  }
+
+  function setFanRotorSpeed(bladesId, rpmId, rpm) {
+    const el = $(bladesId);
+    const text = $(rpmId);
+    if (!el || !text) return;
+    if (rpm == null) {
+      el.classList.add("stopped");
+      el.style.animationDuration = "";
+      text.textContent = "— RPM";
+      return;
+    }
+    text.textContent = `${rpm} RPM`;
+    if (rpm <= 0) {
+      el.classList.add("stopped");
+      el.style.animationDuration = "";
+    } else {
+      el.classList.remove("stopped");
+      // Map ~200..2500 RPM to smooth visual spin duration ~2.4s..0.28s
+      const dur = Math.max(0.28, Math.min(2.4, 520 / rpm));
+      el.style.animationDuration = `${dur.toFixed(2)}s`;
+    }
   }
 
   function renderCurveChart() {
     const svg = $("curve-svg");
     if (!state.draftConfig) return;
-    const W = 760, H = 280;
-    const pad = { l: 48, r: 22, t: 20, b: 36 };
+    const W = 760, H = 260;
+    const pad = { l: 44, r: 20, t: 18, b: 32 };
     const iw = W - pad.l - pad.r;
     const ih = H - pad.t - pad.b;
 
@@ -369,59 +468,70 @@
     const sx = (t) => pad.l + ((Math.max(minT, Math.min(maxT, t)) - minT) / (maxT - minT)) * iw;
     const sy = (p) => pad.t + ih - (Math.max(0, Math.min(255, p)) / 255) * ih;
 
-    let out = "";
-    // grid lines
+    let out = `
+      <defs>
+        <linearGradient id="gradHdd" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f97316" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#f97316" stop-opacity="0.0"/>
+        </linearGradient>
+        <linearGradient id="gradCpu" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+    `;
+
     for (let p = 0; p <= 255; p += 51) {
       const y = sy(p).toFixed(1);
-      out += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="rgba(148,163,184,0.12)" stroke-width="1"/>`;
-      out += `<text x="${pad.l - 8}" y="${+y + 4}" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">${p}</text>`;
+      out += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--svg-grid)" stroke-width="1"/>`;
+      out += `<text x="${pad.l - 7}" y="${+y + 4}" text-anchor="end" fill="var(--svg-axis)" font-size="11" font-family="monospace">${p}</text>`;
     }
     for (let t = 20; t <= 90; t += 10) {
       const x = sx(t).toFixed(1);
-      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="rgba(148,163,184,0.08)" stroke-width="1"/>`;
-      out += `<text x="${x}" y="${H - 12}" text-anchor="middle" fill="#64748b" font-size="11" font-family="monospace">${t}°C</text>`;
+      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="var(--svg-grid)" stroke-width="1"/>`;
+      out += `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="var(--svg-axis)" font-size="11" font-family="monospace">${t}°C</text>`;
     }
 
     const fan = state.draftConfig.fan;
-    // min & fallback lines
     const yMin = sy(fan.min_pwm).toFixed(1);
     const yFb = sy(fan.fallback_pwm).toFixed(1);
-    out += `<line x1="${pad.l}" y1="${yMin}" x2="${W - pad.r}" y2="${yMin}" stroke="rgba(148,163,184,0.4)" stroke-dasharray="4 4"/>`;
-    out += `<text x="${W - pad.r - 4}" y="${+yMin - 4}" text-anchor="end" fill="#94a3b8" font-size="10">min ${fan.min_pwm}</text>`;
-    out += `<line x1="${pad.l}" y1="${yFb}" x2="${W - pad.r}" y2="${yFb}" stroke="rgba(245,158,11,0.4)" stroke-dasharray="4 4"/>`;
-    out += `<text x="${W - pad.r - 4}" y="${+yFb - 4}" text-anchor="end" fill="#fbbf24" font-size="10">fallback ${fan.fallback_pwm}</text>`;
+    out += `<line x1="${pad.l}" y1="${yMin}" x2="${W - pad.r}" y2="${yMin}" stroke="#94a3b8" stroke-dasharray="4 4" stroke-opacity="0.7"/>`;
+    out += `<text x="${W - pad.r - 4}" y="${+yMin - 4}" text-anchor="end" fill="var(--svg-axis)" font-size="10">min ${fan.min_pwm}</text>`;
+    out += `<line x1="${pad.l}" y1="${yFb}" x2="${W - pad.r}" y2="${yFb}" stroke="#f59e0b" stroke-dasharray="4 4" stroke-opacity="0.7"/>`;
+    out += `<text x="${W - pad.r - 4}" y="${+yFb - 4}" text-anchor="end" fill="#f59e0b" font-size="10">fallback ${fan.fallback_pwm}</text>`;
 
-    const drawLine = (pts, color) => {
+    const drawCurve = (pts, color, fillId) => {
       const sorted = [...pts].sort((a, b) => a[0] - b[0]);
       const full = [[minT, sorted[0][1]], ...sorted, [maxT, sorted[sorted.length - 1][1]]];
       const d = full.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(" ");
+      const area = `${d} L${sx(maxT).toFixed(1)},${sy(0).toFixed(1)} L${sx(minT).toFixed(1)},${sy(0).toFixed(1)} Z`;
+      out += `<path d="${area}" fill="url(#${fillId})"/>`;
       out += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>`;
       sorted.forEach((p) => {
-        out += `<circle cx="${sx(p[0]).toFixed(1)}" cy="${sy(p[1]).toFixed(1)}" r="4" fill="#0e1520" stroke="${color}" stroke-width="2"/>`;
+        out += `<circle cx="${sx(p[0]).toFixed(1)}" cy="${sy(p[1]).toFixed(1)}" r="3.8" fill="var(--svg-dot-bg)" stroke="${color}" stroke-width="2"/>`;
       });
     };
 
-    drawLine(fan.hdd_curve, "#fb923c");
-    drawLine(fan.cpu_curve, "#38bdf8");
+    drawCurve(fan.hdd_curve, "#f97316", "gradHdd");
+    drawCurve(fan.cpu_curve, "#0ea5e9", "gradCpu");
 
-    // Live markers & readout
     const st = (state.latest && state.latest.status) || {};
     let pHdd = 0, pCpu = 0;
     if (st.hdd_max_c != null) {
       pHdd = evalCurve(st.hdd_max_c, fan.hdd_curve);
       const x = sx(st.hdd_max_c).toFixed(1);
       const y = sy(Math.max(fan.min_pwm, pHdd)).toFixed(1);
-      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="rgba(251,146,60,0.45)" stroke-dasharray="3 3"/>`;
-      out += `<circle cx="${x}" cy="${y}" r="5.5" fill="#fb923c"/>`;
+      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="#f97316" stroke-opacity="0.45" stroke-dasharray="3 3"/>`;
+      out += `<circle cx="${x}" cy="${y}" r="5.5" fill="#f97316"/>`;
     }
     if (st.cpu_avg_c != null) {
       pCpu = evalCurve(st.cpu_avg_c, fan.cpu_curve);
       const x = sx(st.cpu_avg_c).toFixed(1);
       const y = sy(Math.max(fan.min_pwm, pCpu)).toFixed(1);
-      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="rgba(56,189,248,0.45)" stroke-dasharray="3 3"/>`;
-      out += `<circle cx="${x}" cy="${y}" r="5.5" fill="#38bdf8"/>`;
+      out += `<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="#0ea5e9" stroke-opacity="0.45" stroke-dasharray="3 3"/>`;
+      out += `<circle cx="${x}" cy="${y}" r="5.5" fill="#0ea5e9"/>`;
     }
-    out += `<line id="curve-hover-line" x1="0" y1="${pad.t}" x2="0" y2="${H - pad.b}" stroke="rgba(226,232,240,0.35)" stroke-width="1" stroke-dasharray="2 3" visibility="hidden"/>`;
+    out += `<line id="curve-hover-line" x1="0" y1="${pad.t}" x2="0" y2="${H - pad.b}" stroke="var(--svg-hover)" stroke-width="1" stroke-dasharray="2 3" visibility="hidden"/>`;
     svg.innerHTML = out;
 
     const targetEl = $("curve-live-target");
@@ -430,10 +540,12 @@
     else if (st.fan_sensor_fallback) targetEl.textContent = `传感器异常兜底：PWM ${fan.fallback_pwm}`;
     else if (st.hdd_max_c != null || st.cpu_avg_c != null) {
       const eff = Math.max(fan.min_pwm, pHdd, pCpu);
-      let driver = `最低转速`;
+      let driver = "最低转速";
       if (pHdd >= pCpu && pHdd >= fan.min_pwm && st.hdd_max_c != null) driver = `HDD ${st.hdd_max_c}°C`;
       else if (pCpu >= pHdd && pCpu >= fan.min_pwm && st.cpu_avg_c != null) driver = `CPU ${st.cpu_avg_c}°C`;
-      targetEl.textContent = `当前曲线目标：PWM ${eff}（${Math.round((eff / 255) * 100)}%，由 ${driver} 主导）`;
+      targetEl.textContent = eff === 0
+        ? "当前曲线目标：0 RPM（低温停转）"
+        : `当前曲线目标：PWM ${eff}（${Math.round((eff / 255) * 100)}%，由 ${driver} 主导）`;
     } else {
       targetEl.textContent = "移动鼠标至图表可查看任意温度对应的 PWM";
     }
@@ -449,7 +561,7 @@
       return;
     }
     empty.classList.add("hidden");
-    $("history-meta").textContent = `最近 ${hist.length} 个采样点（${hist[0].t} → ${hist[hist.length - 1].t}）`;
+    $("history-meta").textContent = `最近 ${hist.length} 点（${hist[0].t} → ${hist[hist.length - 1].t}）`;
 
     const W = 640, H = 220;
     const pad = { l: 38, r: 40, t: 16, b: 28 };
@@ -474,9 +586,9 @@
       const y = (pad.t + (ih * k) / 4).toFixed(1);
       const tLabel = Math.round(tMax - (tSpan * k) / 4);
       const pLabel = Math.round(255 - (255 * k) / 4);
-      out += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="rgba(148,163,184,0.1)"/>`;
-      out += `<text x="${pad.l - 6}" y="${+y + 4}" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">${tLabel}°</text>`;
-      out += `<text x="${W - pad.r + 6}" y="${+y + 4}" text-anchor="start" fill="#7c6f9f" font-size="10" font-family="monospace">${pLabel}</text>`;
+      out += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--svg-grid)"/>`;
+      out += `<text x="${pad.l - 6}" y="${+y + 4}" text-anchor="end" fill="var(--svg-axis)" font-size="10" font-family="monospace">${tLabel}°</text>`;
+      out += `<text x="${W - pad.r + 6}" y="${+y + 4}" text-anchor="start" fill="#8b5cf6" font-size="10" font-family="monospace">${pLabel}</text>`;
     }
 
     const linePath = (key, yFn, color, dashed = false) => {
@@ -493,18 +605,70 @@
       }
     };
 
-    linePath("pwm", syP, "#a78bfa", true);
-    linePath("hdd", syT, "#fb923c", false);
-    linePath("cpu", syT, "#38bdf8", false);
+    linePath("pwm", syP, "#8b5cf6", true);
+    linePath("hdd", syT, "#f97316", false);
+    linePath("cpu", syT, "#0ea5e9", false);
 
-    // x-axis start/mid/end
     const idxs = hist.length > 2 ? [0, Math.floor(hist.length / 2), hist.length - 1] : [0];
     idxs.forEach((i) => {
-      out += `<text x="${sx(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#64748b" font-size="10" font-family="monospace">${escapeHtml(hist[i].t.slice(0, 5))}</text>`;
+      out += `<text x="${sx(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--svg-axis)" font-size="10" font-family="monospace">${escapeHtml(hist[i].t.slice(0, 5))}</text>`;
     });
-    out += `<line id="trend-hover-line" x1="0" y1="${pad.t}" x2="0" y2="${H - pad.b}" stroke="rgba(226,232,240,0.35)" stroke-width="1" stroke-dasharray="2 3" visibility="hidden"/>`;
-
+    out += `<line id="trend-hover-line" x1="0" y1="${pad.t}" x2="0" y2="${H - pad.b}" stroke="var(--svg-hover)" stroke-width="1" stroke-dasharray="2 3" visibility="hidden"/>`;
     svg.innerHTML = out;
+  }
+
+  function renderBayDrawer(st) {
+    const drawer = $("bay-drawer");
+    const slot = state.selectedSlot;
+    if (!slot) {
+      drawer.classList.add("hidden");
+      drawer.innerHTML = "";
+      return;
+    }
+    const diskStates = st.disk_states || {};
+    const disksMeta = st.disks || {};
+    const ds = diskStates[String(slot)] || "absent";
+    const dm = disksMeta[String(slot)] || { slot, state: ds };
+    const locSlot = st.locate_slot || null;
+    const isEmpty = ds === "absent";
+    const sizeText = dm.size_gb != null ? (dm.size_gb >= 1000 ? `${(dm.size_gb / 1000).toFixed(2)} TB` : `${dm.size_gb} GB`) : "未安装硬盘";
+    const typeText = isEmpty ? "空槽" : (dm.is_hdd ? "HDD" : "SSD");
+    const tempText = ds === "sleep" ? "休眠中" : (dm.temp_c != null ? `${dm.temp_c}°C` : "—");
+    const btnText = locSlot === slot ? "停止定位" : (isEmpty ? "测试橙灯 10s" : "定位闪烁 10s");
+    const btnCls = locSlot === slot ? "btn btn-xs btn-warning" : "btn btn-xs btn-secondary";
+
+    drawer.classList.remove("hidden");
+    drawer.innerHTML = `
+      <div class="drawer-fields">
+        <strong>DISK${slot}</strong>
+        <span class="muted">${SLOT_HINT[slot]}</span>
+        <span class="drawer-sep">|</span>
+        <span>${typeText}</span>
+        <span class="drawer-sep">|</span>
+        <span class="mono">${sizeText}</span>
+        ${isEmpty ? "" : `
+          <span class="drawer-sep">|</span>
+          <span class="mono">${tempText}</span>
+          <span class="drawer-sep">|</span>
+          <span class="mono">${dm.dev ? `/dev/${escapeHtml(dm.dev)}` : "—"}</span>
+          <span class="drawer-sep">|</span>
+          <span>${escapeHtml(dm.model || "—")}</span>
+        `}
+      </div>
+      <div class="drawer-actions">
+        <button class="${btnCls}" id="drawer-locate-btn" ${!st.executor_active ? "disabled" : ""}>${btnText}</button>
+        <button class="btn btn-xs btn-ghost" id="drawer-close-btn" title="收起详情">×</button>
+      </div>
+    `;
+    $("drawer-locate-btn").addEventListener("click", () => {
+      if (locSlot === slot) sendAction({ action: "locate_disk", slot: null }, `已停止定位 DISK${slot}`);
+      else sendAction({ action: "locate_disk", slot, seconds: 10 }, isEmpty ? `正在测试 DISK${slot} 橙灯（10s）` : `正在定位闪烁 DISK${slot}（10s）`);
+    });
+    $("drawer-close-btn").addEventListener("click", () => {
+      state.selectedSlot = null;
+      renderBayDrawer(st);
+      document.querySelectorAll(".bay-card").forEach((c) => c.classList.remove("selected"));
+    });
   }
 
   function renderStatus() {
@@ -513,15 +677,15 @@
     const st = data.status || {};
     const cfg = data.config || {};
 
-    $("app-version").textContent = `v${data.app_version || "1.1.0"}`;
     $("install-cmd").textContent = data.install_cmd || "";
     $("uninstall-cmd").textContent = data.uninstall_cmd || "";
-    $("footer-info").textContent = `联想 X1 硬件助手 v${data.app_version || "1.1.0"} · 仅适配 GeminiLake + IT8613E · 零外部依赖`;
+    $("footer-info").textContent = `联想 X1 硬件助手 v${data.app_version || "1.3.0"} · GeminiLake + IT8613E · 零外部依赖`;
+    const gwText = data.gateway_mode ? "统一网关 app.sock" : "本地回环";
     $("footer-priv").textContent = data.api_dropped_priv
-      ? `Web API 已降权 (${data.api_user || "nobody"}) · 仅监听 127.0.0.1`
-      : `Web API (${data.api_user || "user"}) · 仅监听 127.0.0.1`;
+      ? `${gwText} · API 已降权 (${data.api_user || "nobody"})`
+      : `${gwText} · API (${data.api_user || "user"})`;
 
-    // Executor pill & banner
+    // Topbar pill & global banner
     const pill = $("exec-pill");
     const pillText = $("exec-pill-text");
     const deployPill = $("deploy-state-pill");
@@ -543,7 +707,7 @@
       deployPill.textContent = data.executor_installed ? "未上报状态" : "未就绪";
       banner.className = "banner";
       $("banner-title").textContent = data.executor_installed ? "等待执行器上报实时状态" : "硬件执行器尚未启动";
-      $("banner-desc").textContent = "若刚完成安装请稍候几秒；否则请前往「按键与系统 → 高级运维与排错」检查服务日志或重新修复。";
+      $("banner-desc").textContent = "若刚完成安装请稍候几秒；否则请前往「按键与系统 → 高级运维与排错」检查日志。";
       banner.classList.remove("hidden");
     } else if (data.executor_outdated) {
       pill.className = "status-pill pill-warn";
@@ -552,16 +716,16 @@
       deployPill.textContent = `旧版 v${data.executor_version || "?"}`;
       banner.className = "banner";
       $("banner-title").textContent = "检测到执行器版本落后于界面";
-      $("banner-desc").textContent = `当前执行器 v${data.executor_version || "?"}，建议在应用中心重新覆盖升级至 v${data.app_version}（或在高级运维中执行修复命令）。`;
+      $("banner-desc").textContent = `当前执行器 v${data.executor_version || "?"}，建议在应用中心升级至 v${data.app_version}。`;
       banner.classList.remove("hidden");
     } else if (st.it87_conflict) {
       pill.className = "status-pill pill-warn";
       pillText.textContent = `运行中 · it87 让权`;
       deployPill.className = "status-pill pill-warn";
-      deployPill.textContent = `v${data.executor_version}（风扇已让权）`;
+      deployPill.textContent = `v${data.executor_version}（已让权）`;
       banner.className = "banner";
       $("banner-title").textContent = "检测到内核 it87 模块已加载";
-      $("banner-desc").textContent = "为避免端口冲突，已自动停用 EC 风扇直控；前面板指示灯与按键功能仍正常工作。";
+      $("banner-desc").textContent = "为避免端口冲突，已自动停用 EC 风扇直控；前面板指示灯与按键功能仍正常。";
       banner.classList.remove("hidden");
     } else {
       pill.className = "status-pill pill-ok";
@@ -571,40 +735,57 @@
       banner.classList.add("hidden");
     }
 
-    // Apply heartbeat CSS vars
-    const sb = cfg.standby || {};
-    const hbPeriod = sb.disk_heartbeat_period_sec || 2.5;
-    const hbOn = sb.disk_heartbeat_on_sec || 2.0;
-    document.documentElement.style.setProperty("--hb-period", `${hbPeriod}s`);
-    document.documentElement.style.setProperty("--hb-pct", `${Math.min(95, Math.max(5, Math.round((hbOn / hbPeriod) * 100)))}%`);
-
-    // Front Panel LEDs
+    // LED states & active tests
     const ledsOn = !!st.leds_enabled;
     const keepAlerts = !!(cfg.night_mode && cfg.night_mode.keep_alerts);
     const locSlot = st.locate_slot || null;
     const brPreview = !!st.breath_preview_active;
+    const ltTarget = st.led_test_target || null;
+    const ltRem = st.led_test_remaining_sec || 0;
 
     $("act-stop-locate").classList.toggle("hidden", !locSlot);
-    $("act-fan-boost").textContent = st.fan_boost_active ? "停止全速" : "风扇全速 30s";
+    $("act-stop-ledtest").classList.toggle("hidden", !ltTarget);
+    $("btn-ledtest-stop").classList.toggle("hidden", !ltTarget);
+    if (ltTarget) $("btn-ledtest-stop").textContent = `停止自检 (${ltRem}s)`;
+    document.querySelectorAll("button[data-ledtest]").forEach((b) => {
+      b.classList.toggle("active-test", b.dataset.ledtest === ltTarget);
+    });
 
-    // STATUS LED
+    const boostTxt = st.fan_boost_active ? "停止全速" : "风扇全速 30s";
+    $("act-fan-boost").textContent = boostTxt;
+    $("act-fan-boost-tab").textContent = boostTxt;
+
     const statusLed = $("led-status");
     const statusSub = $("led-status-sub");
-    if (brPreview || (ledsOn && st.status_led_mode === "breath")) {
+    if (ltTarget === "status_breath" || brPreview || (!ltTarget && ledsOn && st.status_led_mode === "breath")) {
       statusLed.className = "led-bulb breath";
-      statusSub.textContent = brPreview ? "预览呼吸" : "呼吸中";
-    } else if (ledsOn && st.status_led_mode === "on") {
+      statusSub.textContent = ltTarget ? "自检呼吸" : (brPreview ? "预览呼吸" : "呼吸中");
+    } else if (ltTarget === "status_blink") {
+      statusLed.className = "led-bulb white blink-fast";
+      statusSub.textContent = "自检闪烁";
+    } else if (ltTarget === "status_orange" || ltTarget === "all_orange") {
+      statusLed.className = "led-bulb orange";
+      statusSub.textContent = "自检橙灯";
+    } else if (ltTarget === "status_white" || ltTarget === "all_white" || (!ltTarget && ledsOn && st.status_led_mode === "on")) {
       statusLed.className = "led-bulb white";
-      statusSub.textContent = "正常";
+      statusSub.textContent = ltTarget ? "自检白灯" : "正常";
     } else {
       statusLed.className = "led-bulb off";
-      statusSub.textContent = st.executor_active ? (ledsOn ? "熄灭" : "夜间/关") : "—";
+      statusSub.textContent = st.executor_active ? (ltTarget ? "熄灭" : (ledsOn ? "熄灭" : "夜间/关")) : "—";
     }
 
-    // LAN LED
     const lanLed = $("led-lan");
     const lanSub = $("led-lan-sub");
-    if (!st.executor_active) {
+    if (ltTarget === "lan_white" || ltTarget === "all_white") {
+      lanLed.className = "led-bulb white";
+      lanSub.textContent = "自检白";
+    } else if (ltTarget === "lan_blue" || ltTarget === "all_orange") {
+      lanLed.className = "led-bulb blue";
+      lanSub.textContent = "自检蓝";
+    } else if (ltTarget) {
+      lanLed.className = "led-bulb off";
+      lanSub.textContent = "熄灭";
+    } else if (!st.executor_active) {
       lanLed.className = "led-bulb off";
       lanSub.textContent = "—";
     } else if (st.lan_ok) {
@@ -618,70 +799,75 @@
       lanSub.textContent = "断开(灭)";
     }
 
-    // Disk LEDs & Table
+    // 5-Bay Facade Cards
+    const sb = cfg.standby || {};
+    const hbPeriod = sb.disk_heartbeat_period_sec || 2.5;
+    const hbOn = sb.disk_heartbeat_on_sec || 2.0;
     const diskStates = st.disk_states || {};
     const disksMeta = st.disks || {};
-    const tbody = $("disk-tbody");
-    tbody.innerHTML = "";
+    const baysEl = $("x1-bays");
+    baysEl.innerHTML = "";
     state.sleepingLedSlots = [];
 
     for (let slot = 1; slot <= 5; slot++) {
       const ds = diskStates[String(slot)] || "absent";
       const dm = disksMeta[String(slot)] || { slot, state: ds };
-      const led = $(`led-disk-${slot}`);
-      const sub = $(`led-disk-sub-${slot}`);
+      const isEmpty = ds === "absent";
+      let bulbCls = "led-bulb off";
+      let statHtml = '<div class="bay-stat muted-stat">空槽</div>';
+      let capText = SLOT_HINT[slot];
 
-      if (locSlot === slot) {
-        led.className = "led-bulb orange blink-fast";
-        sub.textContent = "定位中";
-      } else if (!st.executor_active) {
-        led.className = "led-bulb off";
-        sub.textContent = "—";
-      } else if (ds === "warn") {
-        led.className = (ledsOn || keepAlerts) ? "led-bulb orange blink-slow" : "led-bulb off";
-        sub.textContent = "告警";
-      } else if (ds === "sleep") {
-        if (ledsOn) {
-          state.sleepingLedSlots.push(slot);
-          const phase = (Date.now() / 1000) % hbPeriod;
-          led.className = phase < hbOn ? "led-bulb white" : "led-bulb off";
-        } else {
-          led.className = "led-bulb off";
-        }
-        sub.textContent = ledsOn ? "休眠" : "休眠(灭)";
-      } else if (ds === "ok") {
-        led.className = ledsOn ? "led-bulb white" : "led-bulb off";
-        sub.textContent = dm.dev || "在线";
-      } else {
-        led.className = "led-bulb off";
-        sub.textContent = "空槽";
+      if (ltTarget === `disk${slot}_white` || ltTarget === "all_white") {
+        bulbCls = isEmpty ? "led-bulb off" : "led-bulb white";
+      } else if (ltTarget === `disk${slot}_orange` || ltTarget === "all_orange") {
+        bulbCls = "led-bulb orange";
+      } else if (!ltTarget && locSlot === slot) {
+        bulbCls = "led-bulb orange blink-fast";
+      } else if (!ltTarget && st.executor_active) {
+        if (ds === "warn") bulbCls = (ledsOn || keepAlerts) ? "led-bulb orange blink-slow" : "led-bulb off";
+        else if (ds === "sleep") {
+          if (ledsOn) {
+            state.sleepingLedSlots.push(slot);
+            bulbCls = ((Date.now() / 1000) % hbPeriod) < hbOn ? "led-bulb white" : "led-bulb off";
+          }
+        } else if (ds === "ok") bulbCls = ledsOn ? "led-bulb white" : "led-bulb off";
       }
 
-      const tr = document.createElement("tr");
-      let badge = '<span class="status-pill pill-muted">空槽</span>';
-      if (locSlot === slot) badge = '<span class="status-pill pill-warn">定位闪烁</span>';
-      else if (ds === "ok") badge = '<span class="status-pill pill-ok">在线</span>';
-      else if (ds === "sleep") badge = '<span class="status-pill pill-info">休眠中</span>';
-      else if (ds === "warn") badge = '<span class="status-pill pill-danger">告警/无分区</span>';
+      if (!isEmpty) {
+        capText = dm.size_gb != null ? (dm.size_gb >= 1000 ? `${(dm.size_gb / 1000).toFixed(1)} TB` : `${dm.size_gb} GB`) : "—";
+        if (locSlot === slot) statHtml = '<div class="bay-stat warn-stat">定位中</div>';
+        else if (ds === "warn") statHtml = '<div class="bay-stat warn-stat">告警</div>';
+        else if (ds === "sleep") statHtml = '<div class="bay-stat sleep-stat">休眠</div>';
+        else if (dm.temp_c != null) statHtml = `<div class="bay-stat">${dm.temp_c}°C</div>`;
+        else statHtml = '<div class="bay-stat muted-stat">在线</div>';
+      }
 
-      const sizeText = dm.size_gb != null ? (dm.size_gb >= 1000 ? `${(dm.size_gb / 1000).toFixed(2)} TB` : `${dm.size_gb} GB`) : "—";
-      const typeText = ds === "absent" ? "—" : (dm.is_hdd ? "HDD" : "SSD");
-      const tempText = ds === "sleep" ? "休眠" : (dm.temp_c != null ? `${dm.temp_c}°C` : "—");
-      const btnText = locSlot === slot ? "停止定位" : "定位 10s";
-      const btnCls = locSlot === slot ? "btn btn-xs btn-warning" : "btn btn-xs btn-secondary";
-
-      tr.innerHTML = `
-        <td><strong>DISK${slot}</strong><div class="muted">${SLOT_HINT[slot]}</div></td>
-        <td class="mono">${dm.dev ? `/dev/${escapeHtml(dm.dev)}` : "—"}</td>
-        <td>${escapeHtml(dm.model || "—")}</td>
-        <td class="mono">${sizeText}</td>
-        <td>${typeText}</td>
-        <td class="mono">${tempText}</td>
-        <td>${badge}</td>
-        <td class="text-right"><button class="${btnCls}" data-locate="${slot}" ${!st.executor_active ? "disabled" : ""}>${btnText}</button></td>
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bay-card"
+        + (isEmpty ? " empty" : "")
+        + (state.selectedSlot === slot ? " selected" : "")
+        + (locSlot === slot ? " locating" : "");
+      btn.dataset.slot = String(slot);
+      btn.innerHTML = `
+        <div class="bay-top">
+          <span>D${slot}</span>
+          <span class="led-bulb small ${bulbCls.replace("led-bulb ", "")}" id="led-disk-${slot}"></span>
+        </div>
+        <div class="bay-mid">
+          ${statHtml}
+          <span class="bay-cap">${escapeHtml(capText)}</span>
+        </div>
+        <span class="bay-type">${isEmpty ? "空槽" : (dm.is_hdd ? "HDD" : "SSD")}</span>
+        <div class="bay-latch"></div>
       `;
-      tbody.appendChild(tr);
+      baysEl.appendChild(btn);
     }
+    renderBayDrawer(st);
+
+    $("panel-mode-desc").textContent = st.executor_active
+      ? `灯光 ${ledsOn ? "开启" : "关闭"} · 夜间 ${st.in_night_schedule ? "是" : "否"}${ltTarget ? ` · 自检中: ${ltTarget} (${ltRem}s)` : " · 点击任意盘位展开详情与定位；白灯仅已插盘槽位可亮"}`
+      : "未检测到运行中的硬件执行器";
 
     // KPIs
     $("kpi-cpu").textContent = st.cpu_c != null ? `${st.cpu_c}°C` : "—";
@@ -693,50 +879,60 @@
       $("kpi-hdd-sub").textContent = "所有机械盘均处于 standby";
     } else if (st.hdd_max_c != null) {
       $("kpi-hdd").textContent = `${st.hdd_max_c}°C`;
-      $("kpi-hdd-sub").textContent = `休眠盘: ${(st.sleeping_disks || []).length} 块（不唤醒）`;
+      $("kpi-hdd-sub").textContent = `休眠盘 ${(st.sleeping_disks || []).length} 块（零唤醒）`;
     } else {
       $("kpi-hdd").textContent = "—";
       $("kpi-hdd-sub").textContent = "等待 drivetemp 传感器";
     }
 
     const pwm = st.fan_pwm;
+    const pct = pwm != null ? Math.round((pwm / 255) * 100) : 0;
     $("kpi-fan").textContent = pwm != null ? `${pwm} / 255` : "—";
-    $("kpi-fan-bar").style.width = pwm != null ? `${Math.round((pwm / 255) * 100)}%` : "0%";
+    $("kpi-fan-bar").style.width = `${pct}%`;
+    $("fan-hero-bar").style.width = `${pct}%`;
+    $("fan-pwm-label").textContent = pwm != null ? `PWM ${pwm} (${pct}%)` : "—";
     const rpms = st.fan_rpms || [];
     $("kpi-fan-sub").textContent = rpms.length >= 2
       ? `左 ${rpms[0]} / 右 ${rpms[1]} RPM`
-      : (rpms.length ? `RPM: ${rpms.join(" / ")}` : (st.it87_conflict ? "已让权给 it87 内核模块" : "暂无转速读数"));
+      : (rpms.length ? `RPM: ${rpms.join(" / ")}` : (st.it87_conflict ? "已让权给 it87" : "暂无转速读数"));
+    setFanRotorSpeed("fan-blades-left", "fan-rpm-left", rpms.length >= 1 ? rpms[0] : null);
+    setFanRotorSpeed("fan-blades-right", "fan-rpm-right", rpms.length >= 2 ? rpms[1] : null);
 
-    // Mode summary + Package Power
     const modeParts = [];
     if (!st.executor_active) modeParts.push("未接管");
     else if (st.in_night_schedule && !ledsOn) modeParts.push("夜间熄灯");
     else if (!ledsOn) modeParts.push("手动熄灯");
     else if (st.all_hdds_asleep) modeParts.push("全盘休眠呼吸");
     else modeParts.push("日间常亮");
-
     const rapl = st.rapl || {};
     $("kpi-mode").textContent = rapl.package_w != null ? `${modeParts[0]} · ${rapl.package_w.toFixed(1)}W` : modeParts.join(" · ");
     $("kpi-mode-sub").textContent = st.updated_at ? `更新于 ${st.updated_at.replace("T", " ")}` : "暂无上报";
 
-    // Extended Sensor & Standby Diagnostic Strip
-    const v = st.voltages || {};
+    // Voltage Gauges & RAPL Power Bars & Standby Hint
+    renderVoltageGauges(st.voltages || {});
+    renderRaplBars(rapl);
     const sd = st.standby_diag || {};
-    const chips = [];
-    const chip = (label, val, cls = "") => `<div class="sensor-chip ${cls}"><span>${label}</span><strong>${val}</strong></div>`;
-    if (v.avcc3_v != null) chips.push(chip("AVCC3", `${v.avcc3_v.toFixed(2)}V`));
-    if (v.vsb3_v != null) chips.push(chip("3VSB", `${v.vsb3_v.toFixed(2)}V`));
-    if (v.vbat_v != null) chips.push(chip("CMOS 电池", `${v.vbat_v.toFixed(2)}V${v.vbat_low ? " 偏低" : ""}`, v.vbat_low ? "danger" : ""));
-    if (rapl.core_w != null) chips.push(chip("核心功耗", `${rapl.core_w.toFixed(2)}W`));
-    if (rapl.uncore_w != null) chips.push(chip("核显", `${rapl.uncore_w.toFixed(2)}W`));
-    if (rapl.dram_w != null) chips.push(chip("内存", `${rapl.dram_w.toFixed(2)}W`));
     if (sd.hdd_idle_sec != null) {
       const idleMin = Math.floor(sd.hdd_idle_sec / 60);
       const thr = sd.disk_idle_min != null ? ` / 阈值 ${sd.disk_idle_min}分` : "";
-      chips.push(chip("HDD 静默", `${idleMin}分${thr}`, st.all_hdds_asleep ? "" : (sd.xunlei_running ? "warn" : "")));
+      $("hdd-idle-badge").textContent = `HDD 静默 ${idleMin}分${thr}`;
+    } else {
+      $("hdd-idle-badge").textContent = "HDD 静默 —";
     }
-    $("sensor-strip").innerHTML = chips.join("") || '<span class="muted">等待传感器采样...</span>';
     $("xunlei-warning").classList.toggle("hidden", !sd.xunlei_running);
+
+    // Fan flags
+    const flags = [];
+    if (st.it87_conflict) flags.push('<span class="status-pill pill-warn">it87 已加载，风扇控制已让权</span>');
+    if (st.fan_sensor_fallback) flags.push('<span class="status-pill pill-danger">传感器异常，安全兜底转速</span>');
+    if (st.fan_stall_boost) flags.push('<span class="status-pill pill-danger">风扇停转告警，正在强制拉升</span>');
+    if (st.fan_boost_active) flags.push('<span class="status-pill pill-info">临时全速吹风中 (PWM 255)</span>');
+    if (!flags.length && st.executor_active) {
+      flags.push(st.fan_control_active
+        ? '<span class="status-pill pill-ok">EC 风扇温控运行中</span>'
+        : '<span class="status-pill pill-muted">风扇温控已关闭</span>');
+    }
+    $("fan-flags").innerHTML = flags.join("");
 
     // Power & WOL Tab
     const rtc = st.rtc || {};
@@ -748,10 +944,8 @@
       <div class="hw-meta-item"><span>已挂闹钟 (UTC)</span><strong>${rtc.alarm_irq ? escapeHtml(`${rtc.alrm_date} ${rtc.alrm_time}`) : "无"}</strong></div>
       <div class="hw-meta-item"><span>下次计划开机</span><strong>${escapeHtml(st.next_wake_at || "—")}</strong></div>
     `;
-
-    const wolBody = $("wol-tbody");
     const wols = st.wol || [];
-    wolBody.innerHTML = wols.length ? wols.map((w) => `
+    $("wol-tbody").innerHTML = wols.length ? wols.map((w) => `
       <tr>
         <td class="mono"><strong>${escapeHtml(w.iface)}</strong></td>
         <td class="mono"><span class="mac-copy" data-mac="${escapeHtml(w.mac)}" title="点击复制 MAC">${escapeHtml(w.mac || "—")}</span></td>
@@ -760,62 +954,44 @@
         <td class="mono">${escapeHtml(w.wakeup || "—")}</td>
       </tr>
     `).join("") : '<tr><td colspan="5" class="muted">暂无有线网口信息</td></tr>';
-    $("panel-mode-desc").textContent = st.executor_active
-      ? `当前灯光: ${ledsOn ? "开启" : "关闭"} · 夜间时段: ${st.in_night_schedule ? "是" : "否"} · 点击任意盘位灯珠可快速定位闪烁 10 秒`
-      : "未检测到运行中的硬件执行器，部署后此处将实时同步前面板物理灯状态";
 
-    // Fan flags
-    const flags = [];
-    if (st.it87_conflict) flags.push('<span class="status-pill pill-warn">检测到 it87 内核模块，风扇控制已自动让权</span>');
-    if (st.fan_sensor_fallback) flags.push('<span class="status-pill pill-danger">温度传感器异常，已切入安全兜底转速</span>');
-    if (st.fan_stall_boost) flags.push('<span class="status-pill pill-danger">风扇停转告警，正在强制拉升转速</span>');
-    if (st.fan_boost_active) flags.push('<span class="status-pill pill-info">临时全速吹风中 (PWM 255)</span>');
-    if (!flags.length && st.executor_active) {
-      flags.push(st.fan_control_active
-        ? '<span class="status-pill pill-ok">EC 风扇温控正常运行</span>'
-        : '<span class="status-pill pill-muted">风扇温控已关闭</span>');
-    }
-    $("fan-flags").innerHTML = flags.join("");
-
-    // Hardware meta & environment badges
+    // System Tab
     const dmi = st.dmi || {};
     $("btn-hw-info").textContent = st.power_dev ? `电源: ${st.power_dev} · Reset GPIO${st.reset_gpio ?? "—"}` : "等待检测";
     const mkBadge = (ok, label, clsOk = "pill-ok", clsNo = "pill-warn") =>
       `<span class="status-pill ${ok ? clsOk : clsNo}"><span class="dot"></span>${escapeHtml(label)}</span>`;
     $("sys-env-badges").innerHTML = [
-      mkBadge(data.managed_mode, "安装即用（免 SSH）", "pill-info", "pill-muted"),
-      mkBadge(data.api_dropped_priv, `API 降权: ${data.api_user || "nobody"}`, "pill-ok", "pill-warn"),
+      mkBadge(data.gateway_mode, data.gateway_mode ? "统一网关 app.sock" : "本地回环", "pill-info", "pill-muted"),
+      mkBadge(data.api_dropped_priv, `API 降权: ${data.api_user || "nobody"}`),
       mkBadge(!!dmi.product_name, dmi.product_name ? `${dmi.product_name} · BIOS ${dmi.bios_version || "?"}` : "DMI 未知"),
       mkBadge(st.chip_id === "0x8613", st.chip_id ? `SuperIO ${st.chip_id}` : "SuperIO 未知"),
       mkBadge(st.gpio_base0 != null, st.gpio_base0 != null ? `GPIO base ${st.gpio_base0}` : "GPIO 缺失"),
-      mkBadge(!!st.pcspkr_dev, st.pcspkr_dev ? `蜂鸣器 ${st.pcspkr_dev}` : "蜂鸣器未加载"),
-      mkBadge(st.drivetemp_loaded, st.drivetemp_loaded ? "drivetemp 已加载" : "drivetemp 未加载"),
-      mkBadge(st.has_hdparm, st.has_hdparm ? "hdparm 可用" : "hdparm 缺失"),
-      mkBadge(st.has_nmcli, st.has_nmcli ? "nmcli 可用" : "nmcli 缺失"),
-      mkBadge(st.has_ethtool, st.has_ethtool ? "ethtool 可用" : "ethtool 缺失"),
+      mkBadge(!!st.pcspkr_dev, st.pcspkr_dev ? `蜂鸣器 ${st.pcspkr_dev}` : "蜂鸣器不可用"),
+      mkBadge(st.drivetemp_loaded, st.drivetemp_loaded ? "drivetemp" : "缺 drivetemp"),
+      mkBadge(st.has_hdparm, st.has_hdparm ? "hdparm" : "缺 hdparm"),
+      mkBadge(st.has_nmcli, st.has_nmcli ? "nmcli" : "缺 nmcli"),
+      mkBadge(st.has_ethtool, st.has_ethtool ? "ethtool" : "缺 ethtool"),
     ].join("");
     $("hw-meta-grid").innerHTML = `
       <div class="hw-meta-item"><span>执行器运行时长</span><strong>${formatUptime(st.uptime_sec)}</strong></div>
       <div class="hw-meta-item"><span>启动时间</span><strong>${escapeHtml((st.started_at || "—").replace("T", " "))}</strong></div>
+      <div class="hw-meta-item"><span>接入模式</span><strong>${data.gateway_mode ? "Unix Socket 网关" : "HTTP 127.0.0.1"}</strong></div>
+      <div class="hw-meta-item"><span>API 身份</span><strong>${escapeHtml(data.api_user || "—")} (uid ${data.api_uid ?? "?"})</strong></div>
       <div class="hw-meta-item"><span>状态源</span><strong>${escapeHtml(data.status_source || "无")}</strong></div>
       <div class="hw-meta-item"><span>数据目录</span><strong>${escapeHtml(data.data_dir || "—")}</strong></div>
       <div class="hw-meta-item"><span>电源按键节点</span><strong>${escapeHtml(st.power_dev || "—")}</strong></div>
-      <div class="hw-meta-item"><span>Reset GPIO 编号</span><strong>${st.reset_gpio != null ? `gpio${st.reset_gpio}` : "—"}</strong></div>
+      <div class="hw-meta-item"><span>Reset GPIO</span><strong>${st.reset_gpio != null ? `gpio${st.reset_gpio}` : "—"}</strong></div>
     `;
 
     // Events
     const evList = $("event-list");
     const evs = (st.events || []).slice().reverse();
-    if (!evs.length) {
-      evList.innerHTML = '<li class="event-empty">暂无事件记录</li>';
-    } else {
-      evList.innerHTML = evs.map((e) => `
-        <li>
-          <span class="event-time">${escapeHtml(e.time || "")}</span>
-          <span>${escapeHtml(e.msg || "")}</span>
-        </li>
-      `).join("");
-    }
+    evList.innerHTML = evs.length ? evs.map((e) => `
+      <li>
+        <span class="event-time">${escapeHtml(e.time || "")}</span>
+        <span>${escapeHtml(e.msg || "")}</span>
+      </li>
+    `).join("") : '<li class="event-empty">暂无事件记录</li>';
 
     if (state.activeTab === "overview") renderTrendChart();
     if (state.activeTab === "fan") renderCurveChart();
@@ -857,20 +1033,25 @@
     try {
       await apiPost("action", payload);
       if (msg) toast(msg, "ok");
-      setTimeout(() => refreshState(false), 700);
+      setTimeout(() => refreshState(false), 650);
     } catch (err) {
       toast(`操作失败: ${err.message}`, "err");
     }
   }
 
   function bindEvents() {
-    // Tabs
-    document.querySelectorAll(".tab").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    const curTheme = document.documentElement.getAttribute("data-theme") || "auto";
+    $("btn-theme").textContent = THEME_LABEL[curTheme] || "自动";
+    $("btn-theme").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "auto";
+      const next = THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length];
+      applyTheme(next);
+      toast(`界面主题已切换为「${THEME_LABEL[next]}」`);
     });
+
+    document.querySelectorAll(".tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
     $("banner-action").addEventListener("click", () => switchTab("system"));
 
-    // Header & Save bar
     $("btn-refresh").addEventListener("click", () => refreshState(false));
     $("btn-save-top").addEventListener("click", saveConfig);
     $("btn-save-bar").addEventListener("click", saveConfig);
@@ -883,35 +1064,43 @@
       }
     });
 
-    // Quick actions
+    const toggleBoost = () => {
+      const active = !!(state.latest && state.latest.status && state.latest.status.fan_boost_active);
+      if (active) sendAction({ action: "fan_boost_stop" }, "已停止临时全速");
+      else sendAction({ action: "fan_boost", seconds: 30 }, "已触发风扇临时全速 30 秒");
+    };
     $("act-toggle-leds").addEventListener("click", () => sendAction({ action: "toggle_leds" }, "已发送切灯指令"));
     $("chassis-pwr").addEventListener("click", () => sendAction({ action: "toggle_leds" }, "已发送切灯指令"));
     $("act-test-breath").addEventListener("click", () => sendAction({ action: "test_breath", seconds: 6 }, "已触发 6 秒呼吸灯预览"));
     $("act-stop-locate").addEventListener("click", () => sendAction({ action: "locate_disk", slot: null }, "已停止定位闪烁"));
-    $("act-fan-boost").addEventListener("click", () => {
-      const active = !!(state.latest && state.latest.status && state.latest.status.fan_boost_active);
-      if (active) sendAction({ action: "fan_boost_stop" }, "已停止临时全速");
-      else sendAction({ action: "fan_boost", seconds: 30 }, "已触发风扇临时全速 30 秒");
+    $("act-stop-ledtest").addEventListener("click", () => sendAction({ action: "led_test", target: "stop" }, "已停止指示灯自检"));
+    $("btn-ledtest-stop").addEventListener("click", () => sendAction({ action: "led_test", target: "stop" }, "已停止指示灯自检"));
+    $("act-fan-boost").addEventListener("click", toggleBoost);
+    $("act-fan-boost-tab").addEventListener("click", toggleBoost);
+
+    // 5-Bay click -> toggle drawer
+    $("x1-bays").addEventListener("click", (e) => {
+      const card = e.target.closest(".bay-card");
+      if (!card) return;
+      const slot = parseInt(card.dataset.slot, 10);
+      state.selectedSlot = (state.selectedSlot === slot) ? null : slot;
+      document.querySelectorAll(".bay-card").forEach((c) => c.classList.toggle("selected", parseInt(c.dataset.slot, 10) === state.selectedSlot));
+      renderBayDrawer((state.latest && state.latest.status) || {});
     });
 
-    // Clickable chassis disk LEDs
-    document.querySelectorAll(".led-item.clickable").forEach((el) => {
-      el.addEventListener("click", () => {
-        const slot = parseInt(el.dataset.slot, 10);
-        const curLoc = state.latest && state.latest.status && state.latest.status.locate_slot;
-        if (curLoc === slot) sendAction({ action: "locate_disk", slot: null }, `已停止定位 DISK${slot}`);
-        else sendAction({ action: "locate_disk", slot, seconds: 10 }, `正在定位闪烁 DISK${slot}（10s）`);
+    // LED self-test duration & matrix
+    document.querySelectorAll("#led-test-dur .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.ledTestDuration = parseInt(btn.dataset.dur, 10) || 5;
+        document.querySelectorAll("#led-test-dur .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
       });
     });
-
-    // Disk table locate button delegation
-    $("disk-tbody").addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-locate]");
-      if (!btn) return;
-      const slot = parseInt(btn.dataset.locate, 10);
-      const curLoc = state.latest && state.latest.status && state.latest.status.locate_slot;
-      if (curLoc === slot) sendAction({ action: "locate_disk", slot: null }, `已停止定位 DISK${slot}`);
-      else sendAction({ action: "locate_disk", slot, seconds: 10 }, `正在定位闪烁 DISK${slot}（10s）`);
+    document.querySelectorAll("button[data-ledtest]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.ledtest;
+        const sec = state.ledTestDuration;
+        sendAction({ action: "led_test", target, seconds: sec }, `自检「${btn.textContent}」(${sec}s)`);
+      });
     });
 
     // Generic dirty tracking on inputs
@@ -932,7 +1121,6 @@
       });
     });
 
-    // Weekday toggle buttons
     document.querySelectorAll("#ps-weekdays .wd-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const activeCount = document.querySelectorAll("#ps-weekdays .wd-btn.active").length;
@@ -946,7 +1134,6 @@
       });
     });
 
-    // Power & Buzzer actions
     $("act-test-wakealarm").addEventListener("click", () => sendAction({ action: "test_wakealarm" }, "已发送测试 +120s 闹钟指令"));
     $("act-arm-next-wake").addEventListener("click", () => sendAction({ action: "arm_next_wakealarm" }, "已发送挂载下次开机闹钟指令"));
     $("act-clear-wakealarm").addEventListener("click", () => sendAction({ action: "clear_wakealarm" }, "已清除 wakealarm 闹钟"));
@@ -954,15 +1141,23 @@
       if (!window.confirm("确定立即安全关机？（若已启用定时开关机，会自动挂载下次唤醒时间）")) return;
       sendAction({ action: "poweroff_now", arm_next: true }, "正在安全关机...");
     });
+
     document.querySelectorAll("button[data-beep]").forEach((btn) => {
-      btn.addEventListener("click", () => sendAction({ action: "beep", preset: btn.dataset.beep }, `已触发蜂鸣器试响：${btn.textContent}`));
+      btn.addEventListener("click", () => sendAction({ action: "beep", preset: btn.dataset.beep }, `已触发试响：${btn.textContent}`));
     });
+    $("bz-freq-range").addEventListener("input", () => {
+      $("bz-freq-val").textContent = `${$("bz-freq-range").value} Hz`;
+    });
+    $("btn-beep-custom").addEventListener("click", () => {
+      const f = parseInt($("bz-freq-range").value, 10) || 1200;
+      sendAction({ action: "beep", freq_hz: f, duration_ms: 180 }, `已触发自定义试响：${f} Hz`);
+    });
+
     $("wol-tbody").addEventListener("click", (e) => {
       const macEl = e.target.closest(".mac-copy");
       if (macEl && macEl.dataset.mac) copyText(macEl.dataset.mac, `已复制 MAC: ${macEl.dataset.mac}`);
     });
 
-    // Heartbeat sliders sync
     const syncHb = (srcId, dstId) => {
       $(srcId).addEventListener("input", () => {
         $(dstId).value = $(srcId).value;
@@ -982,7 +1177,6 @@
     syncHb("sb-on-range", "sb-on");
     syncHb("sb-on", "sb-on-range");
 
-    // Heartbeat presets
     document.querySelectorAll("button[data-hb]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const [p, on] = btn.dataset.hb.split(",").map(Number);
@@ -996,7 +1190,6 @@
       });
     });
 
-    // Fan presets
     document.querySelectorAll("button[data-fan-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const p = FAN_PRESETS[btn.dataset.fanPreset];
@@ -1013,14 +1206,10 @@
       });
     });
 
-    // Curve tables add/edit/delete
     ["hdd", "cpu"].forEach((kind) => {
       $(`add-${kind}-point`).addEventListener("click", () => {
         const pts = state.draftConfig.fan[`${kind}_curve`];
-        if (pts.length >= 12) {
-          toast("每条曲线最多 12 个节点", "err");
-          return;
-        }
+        if (pts.length >= 12) { toast("每条曲线最多 12 个节点", "err"); return; }
         const last = pts[pts.length - 1];
         pts.push([Math.min(100, last[0] + 4), Math.min(255, last[1] + 20)]);
         setDirty(true);
@@ -1035,11 +1224,9 @@
         const col = parseInt(inp.dataset.col, 10);
         const val = col === 0
           ? clampNum(inp.value, 0, 100, 40)
-          : clampNum(inp.value, state.draftConfig.fan.allow_zero_rpm ? 0 : 50, 255, 100);
+          : clampNum(inp.value, state.draftConfig.fan.allow_zero_rpm ? 0 : MIN_NONZERO_PWM, 255, 100);
         state.draftConfig.fan[`${kind}_curve`][idx][col] = Math.round(val);
-        if (col === 1) {
-          inp.closest("tr").children[2].textContent = `${Math.round((val / 255) * 100)}%`;
-        }
+        if (col === 1) inp.closest("tr").children[2].textContent = `${Math.round((val / 255) * 100)}%`;
         setDirty(true);
         renderCurveChart();
       });
@@ -1057,66 +1244,62 @@
       });
     });
 
-    // Copy maintenance commands
     $("copy-log-cmd").addEventListener("click", () => copyText($("log-cmd").textContent, "日志查看命令已复制"));
     $("copy-install-cmd").addEventListener("click", () => copyText($("install-cmd").textContent, "修复命令已复制"));
     $("copy-uninstall-cmd").addEventListener("click", () => copyText($("uninstall-cmd").textContent, "卸载命令已复制"));
 
     // Interactive SVG tooltips
-    const bindChartTooltips = () => {
-      const trendWrap = $("trend-chart-wrap");
-      const trendTip = $("trend-tooltip");
-      trendWrap.addEventListener("mousemove", (e) => {
-        const hist = (state.latest && state.latest.status && state.latest.status.history) || [];
-        if (!hist.length) return;
-        const rect = trendWrap.getBoundingClientRect();
-        const xView = ((e.clientX - rect.left) / rect.width) * 640;
-        const padL = 38, padR = 40, iw = 640 - padL - padR;
-        const ratio = Math.max(0, Math.min(1, (xView - padL) / iw));
-        const idx = hist.length <= 1 ? 0 : Math.round(ratio * (hist.length - 1));
-        const pt = hist[idx];
-        const lineX = hist.length <= 1 ? padL + iw / 2 : padL + (idx / (hist.length - 1)) * iw;
-        const hl = $("trend-hover-line");
-        if (hl) { hl.setAttribute("x1", lineX.toFixed(1)); hl.setAttribute("x2", lineX.toFixed(1)); hl.setAttribute("visibility", "visible"); }
-        trendTip.textContent = `${pt.t}  CPU ${pt.cpu ?? "—"}°C  HDD ${pt.hdd ?? "—"}°C  PWM ${pt.pwm ?? "—"}  RPM ${pt.rpm ?? "—"}`;
-        trendTip.classList.remove("hidden");
-        const tipLeft = (e.clientX - rect.left) > rect.width * 0.55 ? 12 : Math.min(rect.width - 260, (e.clientX - rect.left) + 12);
-        trendTip.style.left = `${Math.max(8, tipLeft)}px`;
-      });
-      trendWrap.addEventListener("mouseleave", () => {
-        trendTip.classList.add("hidden");
-        const hl = $("trend-hover-line");
-        if (hl) hl.setAttribute("visibility", "hidden");
-      });
+    const trendWrap = $("trend-chart-wrap");
+    const trendTip = $("trend-tooltip");
+    trendWrap.addEventListener("mousemove", (e) => {
+      const hist = (state.latest && state.latest.status && state.latest.status.history) || [];
+      if (!hist.length) return;
+      const rect = trendWrap.getBoundingClientRect();
+      const xView = ((e.clientX - rect.left) / rect.width) * 640;
+      const padL = 38, padR = 40, iw = 640 - padL - padR;
+      const ratio = Math.max(0, Math.min(1, (xView - padL) / iw));
+      const idx = hist.length <= 1 ? 0 : Math.round(ratio * (hist.length - 1));
+      const pt = hist[idx];
+      const lineX = hist.length <= 1 ? padL + iw / 2 : padL + (idx / (hist.length - 1)) * iw;
+      const hl = $("trend-hover-line");
+      if (hl) { hl.setAttribute("x1", lineX.toFixed(1)); hl.setAttribute("x2", lineX.toFixed(1)); hl.setAttribute("visibility", "visible"); }
+      trendTip.textContent = `${pt.t}  CPU ${pt.cpu ?? "—"}°C  HDD ${pt.hdd ?? "—"}°C  PWM ${pt.pwm ?? "—"}  RPM ${pt.rpm ?? "—"}`;
+      trendTip.classList.remove("hidden");
+      const tipLeft = (e.clientX - rect.left) > rect.width * 0.55 ? 10 : Math.min(rect.width - 260, (e.clientX - rect.left) + 12);
+      trendTip.style.left = `${Math.max(8, tipLeft)}px`;
+    });
+    trendWrap.addEventListener("mouseleave", () => {
+      trendTip.classList.add("hidden");
+      const hl = $("trend-hover-line");
+      if (hl) hl.setAttribute("visibility", "hidden");
+    });
 
-      const curveWrap = $("curve-chart-wrap");
-      const curveTip = $("curve-tooltip");
-      curveWrap.addEventListener("mousemove", (e) => {
-        if (!state.draftConfig) return;
-        const rect = curveWrap.getBoundingClientRect();
-        const xView = ((e.clientX - rect.left) / rect.width) * 760;
-        const padL = 48, padR = 22, iw = 760 - padL - padR;
-        const ratio = Math.max(0, Math.min(1, (xView - padL) / iw));
-        const temp = Math.round(20 + ratio * 70);
-        const fan = state.draftConfig.fan;
-        const pH = evalCurve(temp, fan.hdd_curve);
-        const pC = evalCurve(temp, fan.cpu_curve);
-        const eff = Math.max(fan.min_pwm, pH, pC);
-        const lineX = padL + ratio * iw;
-        const hl = $("curve-hover-line");
-        if (hl) { hl.setAttribute("x1", lineX.toFixed(1)); hl.setAttribute("x2", lineX.toFixed(1)); hl.setAttribute("visibility", "visible"); }
-        curveTip.textContent = `${temp}°C  HDD→${pH}  CPU→${pC}  生效 ${eff} (${Math.round((eff / 255) * 100)}%)`;
-        curveTip.classList.remove("hidden");
-        const tipLeft = (e.clientX - rect.left) > rect.width * 0.55 ? 12 : Math.min(rect.width - 270, (e.clientX - rect.left) + 12);
-        curveTip.style.left = `${Math.max(8, tipLeft)}px`;
-      });
-      curveWrap.addEventListener("mouseleave", () => {
-        curveTip.classList.add("hidden");
-        const hl = $("curve-hover-line");
-        if (hl) hl.setAttribute("visibility", "hidden");
-      });
-    };
-    bindChartTooltips();
+    const curveWrap = $("curve-chart-wrap");
+    const curveTip = $("curve-tooltip");
+    curveWrap.addEventListener("mousemove", (e) => {
+      if (!state.draftConfig) return;
+      const rect = curveWrap.getBoundingClientRect();
+      const xView = ((e.clientX - rect.left) / rect.width) * 760;
+      const padL = 44, padR = 20, iw = 760 - padL - padR;
+      const ratio = Math.max(0, Math.min(1, (xView - padL) / iw));
+      const temp = Math.round(20 + ratio * 70);
+      const fan = state.draftConfig.fan;
+      const pH = evalCurve(temp, fan.hdd_curve);
+      const pC = evalCurve(temp, fan.cpu_curve);
+      const eff = Math.max(fan.min_pwm, pH, pC);
+      const lineX = padL + ratio * iw;
+      const hl = $("curve-hover-line");
+      if (hl) { hl.setAttribute("x1", lineX.toFixed(1)); hl.setAttribute("x2", lineX.toFixed(1)); hl.setAttribute("visibility", "visible"); }
+      curveTip.textContent = `${temp}°C  HDD→${pH}  CPU→${pC}  生效 ${eff} (${Math.round((eff / 255) * 100)}%)`;
+      curveTip.classList.remove("hidden");
+      const tipLeft = (e.clientX - rect.left) > rect.width * 0.55 ? 10 : Math.min(rect.width - 265, (e.clientX - rect.left) + 12);
+      curveTip.style.left = `${Math.max(8, tipLeft)}px`;
+    });
+    curveWrap.addEventListener("mouseleave", () => {
+      curveTip.classList.add("hidden");
+      const hl = $("curve-hover-line");
+      if (hl) hl.setAttribute("visibility", "hidden");
+    });
 
     // Export / Import / Reset
     $("btn-export-cfg").addEventListener("click", () => {
@@ -1136,8 +1319,7 @@
       e.target.value = "";
       if (!file) return;
       try {
-        const text = await file.text();
-        const obj = JSON.parse(text);
+        const obj = JSON.parse(await file.text());
         const res = await apiPost("config", obj);
         state.draftConfig = deepClone(res.config);
         if (state.latest) state.latest.config = deepClone(res.config);
@@ -1169,13 +1351,15 @@
   state.pollTimer = setInterval(() => refreshState(false), 3000);
   state.chassisHbTimer = setInterval(() => {
     if (!state.sleepingLedSlots.length || !state.latest) return;
+    const st = state.latest.status || {};
+    if (st.led_test_target) return;
     const sb = (state.latest.config && state.latest.config.standby) || {};
     const period = Math.max(0.5, sb.disk_heartbeat_period_sec || 2.5);
     const onSec = Math.max(0.1, Math.min(period - 0.1, sb.disk_heartbeat_on_sec || 2.0));
     const lit = ((Date.now() / 1000) % period) < onSec;
     state.sleepingLedSlots.forEach((slot) => {
       const led = $(`led-disk-${slot}`);
-      if (led) led.className = lit ? "led-bulb white" : "led-bulb off";
+      if (led) led.className = lit ? "led-bulb small white" : "led-bulb small off";
     });
   }, 100);
 })();

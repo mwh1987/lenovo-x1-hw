@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.2.0
+Version: 1.3.0
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -45,7 +45,11 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.2.0"
+EXECUTOR_VERSION = "1.3.0"
+MIN_NONZERO_PWM = 20
+KICKSTART_PWM = 75
+KICKSTART_THRESHOLD_PWM = 65
+KICKSTART_SEC = 1.5
 _it8613_verified = None
 
 INSTALL_DIR = "/usr/local/lib/lenovo-x1-hw"
@@ -154,6 +158,14 @@ BEEP_PRESETS = {
     "alarm": (2200, 140, 3, 100),
 }
 
+LED_TEST_TARGETS = {
+    "status_white", "status_breath", "status_blink", "status_orange",
+    "lan_white", "lan_blue",
+    "disk1_white", "disk2_white", "disk3_white", "disk4_white", "disk5_white",
+    "disk1_orange", "disk2_orange", "disk3_orange", "disk4_orange", "disk5_orange",
+    "all_white", "all_orange", "all_off",
+}
+
 io_lock = threading.Lock()
 running = True
 events = collections.deque(maxlen=40)
@@ -203,7 +215,7 @@ def parse_hhmm(s, default_val="00:00"):
 def sanitize_curve(points, fallback_pts, allow_zero=False):
     if not isinstance(points, list) or len(points) < 2 or len(points) > 12:
         return [list(p) for p in fallback_pts]
-    pwm_lo = 0 if allow_zero else 50
+    pwm_lo = 0 if allow_zero else MIN_NONZERO_PWM
     cleaned = []
     for item in points:
         if not isinstance(item, (list, tuple)) or len(item) != 2:
@@ -211,7 +223,7 @@ def sanitize_curve(points, fallback_pts, allow_zero=False):
         try:
             t = max(0, min(100, int(round(float(item[0])))))
             raw_p = int(round(float(item[1])))
-            p = 0 if (allow_zero and raw_p < 50) else max(pwm_lo, min(255, raw_p))
+            p = 0 if (allow_zero and raw_p < MIN_NONZERO_PWM) else max(pwm_lo, min(255, raw_p))
             cleaned.append([t, p])
         except (TypeError, ValueError):
             continue
@@ -267,7 +279,7 @@ def sanitize_config(raw):
         try:
             cfg["fan"]["poll_interval_sec"] = max(3.0, min(60.0, float(fn.get("poll_interval_sec", 10.0))))
             raw_min = int(fn.get("min_pwm", 65))
-            cfg["fan"]["min_pwm"] = 0 if (allow_zero and raw_min < 50) else max(50, min(255, raw_min))
+            cfg["fan"]["min_pwm"] = 0 if (allow_zero and raw_min < MIN_NONZERO_PWM) else max(MIN_NONZERO_PWM, min(255, raw_min))
             cfg["fan"]["fallback_pwm"] = max(80, min(255, int(fn.get("fallback_pwm", 100))))
             cfg["fan"]["hysteresis_c"] = max(0.0, min(10.0, float(fn.get("hysteresis_c", 2.0))))
             cfg["fan"]["cpu_avg_samples"] = max(1, min(10, int(fn.get("cpu_avg_samples", 3))))
@@ -790,8 +802,13 @@ def read_cpu_freq_mhz():
     return int(round(sum(freqs) / len(freqs))) if freqs else None
 
 
-def beep_async(preset="short"):
-    params = BEEP_PRESETS.get(preset, BEEP_PRESETS["short"])
+def beep_async(preset="short", freq_hz=None, duration_ms=None):
+    if freq_hz is not None:
+        freq = max(300, min(3000, int(freq_hz)))
+        dur_ms = max(40, min(500, int(duration_ms if duration_ms is not None else 180)))
+        params = (freq, dur_ms, 1, 80)
+    else:
+        params = BEEP_PRESETS.get(preset, BEEP_PRESETS["short"])
     dev = find_pcspkr_dev()
     if not dev:
         return False
@@ -1494,6 +1511,8 @@ def main():
     locate_slot = None
     locate_until = 0.0
     breath_preview_until = 0.0
+    led_test_target = None
+    led_test_until = 0.0
     fan_boost_until = 0.0
 
     pwr_press_ts = None
@@ -1557,6 +1576,8 @@ def main():
             "fan_boost_active": time.monotonic() < fan_boost_until,
             "locate_slot": locate_slot if time.monotonic() < locate_until else None,
             "breath_preview_active": time.monotonic() < breath_preview_until,
+            "led_test_target": led_test_target if time.monotonic() < led_test_until else None,
+            "led_test_remaining_sec": max(0, int(round(led_test_until - time.monotonic()))) if time.monotonic() < led_test_until else 0,
             "fan_pwm": cur_pwm,
             "fan_rpms": last_rpms,
             "power_dev": pwr_dev,
@@ -1568,7 +1589,7 @@ def main():
 
     def poll_config_and_actions(now):
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
-        nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, fan_boost_until
+        nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
         nonlocal last_fan_poll, last_led_poll
 
         if data_dir and os.path.isdir(data_dir):
@@ -1616,6 +1637,17 @@ def main():
                         secs = max(3.0, min(30.0, float(act.get("seconds", 6))))
                         breath_preview_until = now + secs
                         log(f"界面操作: 预览 STATUS 呼吸灯（{int(secs)}s）")
+                    elif kind == "led_test":
+                        target = act.get("target")
+                        if not target or target == "stop":
+                            led_test_target = None
+                            led_test_until = 0.0
+                            log("界面操作: 停止指示灯自检")
+                        elif target in LED_TEST_TARGETS:
+                            secs = max(3.0, min(30.0, float(act.get("seconds", 5))))
+                            led_test_target = target
+                            led_test_until = now + secs
+                            log(f"界面操作: 指示灯自检 {target}（{int(secs)}s）")
                     elif kind == "fan_boost":
                         secs = max(5.0, min(120.0, float(act.get("seconds", 30))))
                         fan_boost_until = now + secs
@@ -1650,8 +1682,19 @@ def main():
                         last_fan_poll = 0.0
                     elif kind == "beep":
                         preset = act.get("preset", "short")
-                        ok = beep_async(preset)
-                        log(f"界面操作: 蜂鸣器试响 ({preset}) -> {'已播放' if ok else 'PC Speaker 不可用'}")
+                        freq_hz = act.get("freq_hz")
+                        dur_ms = act.get("duration_ms")
+                        if freq_hz is not None:
+                            try:
+                                fval = max(300, min(3000, int(freq_hz)))
+                                dval = max(40, min(500, int(dur_ms if dur_ms is not None else 180)))
+                                ok = beep_async(freq_hz=fval, duration_ms=dval)
+                                log(f"界面操作: 蜂鸣器自定义试响 ({fval}Hz / {dval}ms) -> {'已播放' if ok else 'PC Speaker 不可用'}")
+                            except (TypeError, ValueError):
+                                log("界面操作: 蜂鸣器参数无效")
+                        else:
+                            ok = beep_async(preset)
+                            log(f"界面操作: 蜂鸣器试响 ({preset}) -> {'已播放' if ok else 'PC Speaker 不可用'}")
                     elif kind == "poweroff_now":
                         arm_next = bool(act.get("arm_next", True))
                         if arm_next and cfg["power_schedule"]["enabled"]:
@@ -1670,7 +1713,7 @@ def main():
                         trigger_safe_poweroff()
 
     def compute_next_timeout(now):
-        if pwr_press_ts is not None or rst_press_ts is not None or now < locate_until:
+        if pwr_press_ts is not None or rst_press_ts is not None or now < locate_until or now < led_test_until:
             return ACTIVE_TICK
         hb_period = cfg["standby"]["disk_heartbeat_period_sec"]
         hb_on = cfg["standby"]["disk_heartbeat_on_sec"]
@@ -1692,6 +1735,25 @@ def main():
         if rst_press_ts is not None and not rst_long_fired:
             lan_white.set(0)
             lan_blue.set(1 if fast_blink else 0)
+            return
+
+        if led_test_target and now < led_test_until:
+            t = led_test_target
+            lan_white.set(1 if t in ("lan_white", "all_white") else 0)
+            lan_blue.set(1 if t in ("lan_blue", "all_orange") else 0)
+            for slot, (w_pin, o_pin) in disk_pins.items():
+                w_pin.set(1 if t in (f"disk{slot}_white", "all_white") else 0)
+                o_pin.set(1 if t in (f"disk{slot}_orange", "all_orange") else 0)
+            if t in ("status_white", "all_white"):
+                set_sys_led("on", False)
+            elif t == "status_breath":
+                set_sys_led("breath", False)
+            elif t == "status_blink":
+                set_sys_led("blink", False)
+            elif t in ("status_orange", "all_orange"):
+                set_sys_led("off", True)
+            else:
+                set_sys_led("off", False)
             return
 
         loc_active = (locate_slot is not None and now < locate_until)
@@ -1840,8 +1902,8 @@ def main():
                 pwm_hdd = eval_curve(last_hdd_eff, fan_cfg["hdd_curve"])
                 pwm_cpu = eval_curve(last_cpu_eff, fan_cfg["cpu_curve"])
                 target = max(fan_min_pwm, pwm_hdd, pwm_cpu)
-                if not allow_zero and target < 50:
-                    target = max(50, fan_min_pwm)
+                if not allow_zero and target < MIN_NONZERO_PWM:
+                    target = max(MIN_NONZERO_PWM, fan_min_pwm)
 
             if fan_stall_boost:
                 target = max(target, fan_fallback_pwm, 150)
@@ -1849,18 +1911,23 @@ def main():
 
             if target != cur_pwm:
                 try:
-                    # Kickstart boost when spinning up from stopped (0 RPM) to low PWM
-                    if allow_zero and 0 < target < 65 and last_rpms and any(r == 0 for r in last_rpms):
-                        ec_set_pwm(75)
-                        time.sleep(1.5)
+                    # General kickstart boost when spinning up from stopped (or unknown) to low PWM (< 65)
+                    needs_kick = (
+                        0 < target < KICKSTART_THRESHOLD_PWM
+                        and (cur_pwm in (None, 0) or not last_rpms or any(r == 0 for r in last_rpms))
+                    )
+                    if needs_kick:
+                        ec_set_pwm(KICKSTART_PWM)
+                        time.sleep(KICKSTART_SEC)
                     ec_set_pwm(target)
-                    log(f"风扇 PWM {cur_pwm} → {target} (HDD={None if hdd_t is None else round(hdd_t,1)}°C, CPU={None if cpu_avg is None else round(cpu_avg,1)}°C)")
+                    kick_note = f" [助推 {KICKSTART_PWM}/{KICKSTART_SEC}s]" if needs_kick else ""
+                    log(f"风扇 PWM {cur_pwm} → {target}{kick_note} (HDD={None if hdd_t is None else round(hdd_t,1)}°C, CPU={None if cpu_avg is None else round(cpu_avg,1)}°C)")
                     cur_pwm = target
                 except OSError as e:
                     log(f"风扇 PWM 写入失败: {e}")
 
             last_rpms = ec_read_rpms()
-            min_active_check = max(50, fan_min_pwm) if not allow_zero else 50
+            min_active_check = max(MIN_NONZERO_PWM, fan_min_pwm) if not allow_zero else MIN_NONZERO_PWM
             if (cur_pwm or 0) >= min_active_check and last_rpms and all(r == 0 for r in last_rpms):
                 fan_stall_count += 1
                 if fan_stall_count >= 2 and not fan_stall_boost:

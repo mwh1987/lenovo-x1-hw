@@ -34,6 +34,11 @@ ALLOWED_ACTIONS = {
     "test_breath",
     "fan_boost",
     "fan_boost_stop",
+    "test_wakealarm",
+    "clear_wakealarm",
+    "arm_next_wakealarm",
+    "beep",
+    "poweroff_now",
 }
 
 
@@ -185,6 +190,11 @@ def make_handler(data_dir):
                     payload["seconds"] = max(3, min(30, int(body.get("seconds", 6))))
                 elif act == "fan_boost":
                     payload["seconds"] = max(5, min(120, int(body.get("seconds", 30))))
+                elif act == "beep":
+                    preset = body.get("preset", "short")
+                    payload["preset"] = preset if preset in ("short", "double", "alarm") else "short"
+                elif act == "poweroff_now":
+                    payload["arm_next"] = bool(body.get("arm_next", True))
                 write_json_atomic(action_path, payload)
                 self.send_json(200, {"ok": True, "queued": payload})
                 return

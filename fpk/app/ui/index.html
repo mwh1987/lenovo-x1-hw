@@ -13,8 +13,8 @@
       <div class="brand">
         <img src="./images/icon_64.png" alt="X1" class="brand-icon">
         <div>
-          <div class="brand-title">联想 X1 硬件助手 <span class="ver-tag" id="app-version">v1.1.0</span></div>
-          <div class="brand-sub">安装即用 · 前面板灯控 · 硬盘休眠心跳 · IT8613E 温控 · 按键守护</div>
+          <div class="brand-title">联想 X1 硬件助手 <span class="ver-tag" id="app-version">v1.2.0</span></div>
+          <div class="brand-sub">灯控与休眠诊断 · 双曲线温控 · 定时开关机与 WOL · 电压功耗 · 蜂鸣器 · 按键守护</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -41,6 +41,7 @@
       <button class="tab active" data-tab="overview" role="tab">总览面板</button>
       <button class="tab" data-tab="leds" role="tab">灯光与休眠</button>
       <button class="tab" data-tab="fan" role="tab">风扇温控</button>
+      <button class="tab" data-tab="power" role="tab">电源与唤醒</button>
       <button class="tab" data-tab="system" role="tab">按键与系统</button>
     </nav>
 
@@ -136,9 +137,17 @@
             <div class="kpi-foot" id="kpi-fan-sub">tach2 / tach3</div>
           </div>
           <div class="card kpi">
-            <div class="kpi-label">运行状态</div>
+            <div class="kpi-label">运行状态 / 封装功耗</div>
             <div class="kpi-value kpi-value-sm" id="kpi-mode">—</div>
             <div class="kpi-foot" id="kpi-mode-sub">更新于 —</div>
+          </div>
+        </div>
+
+        <!-- Extended Sensors & Standby Diagnostic Strip -->
+        <div class="card sensor-strip-card">
+          <div class="sensor-strip" id="sensor-strip"></div>
+          <div class="standby-hint hidden" id="xunlei-warning">
+            检测到 <strong>迅雷 (xunlei-pan-cli)</strong> 正在运行：它每 20 分钟会触碰存储池配额元数据，可能阻止飞牛 30 分钟自动休眠。不用下载时建议在应用中心停用迅雷。
           </div>
         </div>
 
@@ -317,6 +326,7 @@
             </div>
             <div class="preset-row">
               <span class="muted">曲线预设：</span>
+              <button class="btn btn-sm btn-secondary" data-fan-preset="zero">极静停转</button>
               <button class="btn btn-sm btn-secondary" data-fan-preset="quiet">静音</button>
               <button class="btn btn-sm btn-secondary" data-fan-preset="balanced">均衡</button>
               <button class="btn btn-sm btn-secondary" data-fan-preset="cool">强冷</button>
@@ -333,9 +343,16 @@
               </div>
               <input type="checkbox" class="switch" id="fan-enabled">
             </label>
+            <label class="switch-row compact">
+              <div>
+                <div class="field-title">允许 0 RPM 静音停转</div>
+                <div class="field-desc">起转低速时自动助推 1.5s</div>
+              </div>
+              <input type="checkbox" class="switch" id="fan-allow-zero">
+            </label>
             <label class="field">
-              <span class="field-title">最低 PWM (50–255)</span>
-              <input type="number" class="input" id="fan-min-pwm" min="50" max="255" step="1">
+              <span class="field-title" id="fan-min-label">最低 PWM (50–255)</span>
+              <input type="number" class="input" id="fan-min-pwm" min="0" max="255" step="1">
             </label>
             <label class="field">
               <span class="field-title">安全兜底 PWM (80–255)</span>
@@ -413,12 +430,101 @@
         </div>
       </section>
 
-      <!-- TAB 4: BUTTONS & DEPLOY -->
+      <!-- TAB 4: POWER & WOL -->
+      <section class="tab-panel" id="tab-power">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>定时开关机（RTC wakealarm）</h2>
+                <p class="muted">已实机验证 S5 关机准时自启，无需修改 BIOS</p>
+              </div>
+              <span class="status-pill pill-muted" id="ps-state-pill">未启用</span>
+            </div>
+            <div class="form-grid">
+              <label class="switch-row">
+                <div>
+                  <div class="field-title">启用定时开关机</div>
+                  <div class="field-desc">关机前自动写入并校验 wakealarm，失败则中止关机防失联</div>
+                </div>
+                <input type="checkbox" class="switch" id="ps-enabled">
+              </label>
+
+              <div class="form-row-2">
+                <label class="field">
+                  <span class="field-title">定时关机时间</span>
+                  <input type="time" class="input" id="ps-off-time">
+                </label>
+                <label class="field">
+                  <span class="field-title">定时开机时间</span>
+                  <input type="time" class="input" id="ps-wake-time">
+                </label>
+              </div>
+
+              <div class="field">
+                <span class="field-title">生效星期</span>
+                <div class="weekday-row" id="ps-weekdays">
+                  <button type="button" class="wd-btn" data-wd="1">一</button>
+                  <button type="button" class="wd-btn" data-wd="2">二</button>
+                  <button type="button" class="wd-btn" data-wd="3">三</button>
+                  <button type="button" class="wd-btn" data-wd="4">四</button>
+                  <button type="button" class="wd-btn" data-wd="5">五</button>
+                  <button type="button" class="wd-btn" data-wd="6">六</button>
+                  <button type="button" class="wd-btn" data-wd="7">日</button>
+                </div>
+              </div>
+
+              <div class="note-box">
+                <strong>防重启循环保护：</strong>开机后 <code>90 秒</code>内不会触发自动关机；每天同一时刻最多执行一次。若同时启用了 WOL，可通过魔术包随时提前唤醒。
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>RTC 闹钟实时状态与测试</h2>
+              <span class="status-pill pill-muted" id="rtc-irq-pill">—</span>
+            </div>
+            <div class="hw-meta-grid" id="rtc-meta-grid"></div>
+            <div class="quick-actions power-actions">
+              <button class="btn btn-sm btn-secondary" id="act-test-wakealarm">测试 +120s 闹钟</button>
+              <button class="btn btn-sm btn-secondary" id="act-arm-next-wake">挂载下次定时开机</button>
+              <button class="btn btn-sm btn-ghost" id="act-clear-wakealarm">清除闹钟</button>
+              <button class="btn btn-sm btn-danger-outline" id="act-poweroff-now">立即安全关机</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>双网口网络唤醒（WOL）状态</h2>
+              <p class="muted">已实机验证 S5 关机下 enp2s0 魔术包约 36 秒上线；点击 MAC 地址可复制</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>网口</th>
+                  <th>MAC 地址</th>
+                  <th>链路状态</th>
+                  <th>Wake-on 模式</th>
+                  <th>ACPI / sysfs 唤醒</th>
+                </tr>
+              </thead>
+              <tbody id="wol-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: BUTTONS & SYSTEM -->
       <section class="tab-panel" id="tab-system">
         <div class="two-col">
           <div class="card">
             <div class="card-head">
-              <h2>物理按键参数</h2>
+              <h2>物理按键与蜂鸣器</h2>
               <span class="muted" id="btn-hw-info">设备检测中...</span>
             </div>
             <div class="form-grid">
@@ -442,9 +548,43 @@
                   <input type="number" class="input" id="btn-rst-long" min="2" max="15" step="0.5">
                 </label>
               </div>
+
+              <div class="section-divider"></div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="field-title">高温蜂鸣报警（PC Speaker）</div>
+                  <div class="field-desc">达到阈值时三连报警，两次告警间隔至少 120s</div>
+                </div>
+                <input type="checkbox" class="switch" id="bz-overheat">
+              </label>
+              <div class="form-row-2">
+                <label class="field">
+                  <span class="field-title">CPU 报警阈值 (°C，60–98)</span>
+                  <input type="number" class="input" id="bz-cpu-c" min="60" max="98" step="1">
+                </label>
+                <label class="field">
+                  <span class="field-title">HDD 报警阈值 (°C，40–70)</span>
+                  <input type="number" class="input" id="bz-hdd-c" min="40" max="70" step="1">
+                </label>
+              </div>
+              <label class="switch-row">
+                <div>
+                  <div class="field-title">执行器启动提示音</div>
+                  <div class="field-desc">默认关闭，避免夜间重启打扰</div>
+                </div>
+                <input type="checkbox" class="switch" id="bz-startup">
+              </label>
+              <div class="preset-row">
+                <span class="muted">蜂鸣器试响：</span>
+                <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
+                <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
+                <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
+              </div>
+
               <div class="note-box">
                 <strong>硬件说明：</strong>
-                GeminiLake 固件按一次电源键会在约 1 秒内发出两次 0s 脉冲，建议保留 <code>1.8s</code> 防抖；长按电源键关机受内核 <code>STRICT_DEVMEM</code> 限制，短按用于切换面板灯。Reset 键（GPIO）长按后仅对已插网线的有线口用 <code>nmcli</code> 安全恢复 DHCP，不碰 Docker 与防火墙。
+                GeminiLake 固件按一次电源键会在约 1 秒内发出两次 0s 脉冲，建议保留 <code>1.8s</code> 防抖；Reset 键（GPIO）长按后仅对已插网线的有线口用 <code>nmcli</code> 安全恢复 DHCP，不碰 Docker 与防火墙。
               </div>
             </div>
           </div>

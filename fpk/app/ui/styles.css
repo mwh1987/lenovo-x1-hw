@@ -701,9 +701,87 @@ html, body {
 
 .fan-params {
   display: grid;
-  grid-template-columns: 1.4fr repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   align-items: end;
+}
+
+.sensor-strip-card { padding: 12px 16px; }
+
+.sensor-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.sensor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(10, 15, 23, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 12px;
+}
+
+.sensor-chip span { color: var(--text-dim); }
+.sensor-chip strong { font-family: var(--mono); color: var(--text); font-weight: 650; }
+.sensor-chip.warn { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.1); }
+.sensor-chip.warn strong { color: #fcd34d; }
+.sensor-chip.danger { border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.12); }
+.sensor-chip.danger strong { color: #fca5a5; }
+
+.standby-hint {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.weekday-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wd-btn {
+  appearance: none;
+  width: 34px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.wd-btn.active {
+  background: rgba(14, 165, 233, 0.25);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+.power-actions { margin-top: 12px; }
+
+.section-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.14);
+  margin: 2px 0;
+}
+
+.mac-copy {
+  cursor: pointer;
+  color: var(--accent);
+  text-decoration: underline dotted rgba(56, 189, 248, 0.45);
 }
 
 .field {

@@ -1,7 +1,7 @@
 appname                    = lenovo-x1-hw
-version                    = 1.1.1
+version                    = 1.2.0
 display_name               = 联想 X1 硬件助手
-desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E）打造的一体化硬件助手，安装即用、免 SSH。提供前面板 7 灯实时镜像与寻盘闪烁、硬盘休眠硬件呼吸与心跳闪、夜间定时熄灯、IT8613E 风扇温控双曲线与防堵转兜底、电源键短按切灯与 Reset 键安全 DHCP 急救。内置硬件型号防呆校验；Web API 自动降权至 nobody 并仅监听 127.0.0.1，卸载自动清理服务并恢复风扇默认转速。
+desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。支持前面板 7 灯实时镜像与寻盘闪烁、硬盘休眠呼吸与心跳闪（含休眠静默计时与迅雷冲突诊断）、夜间定时熄灯、IT8613E 双曲线温控（支持可选 0 RPM 停转助推）、wakealarm 定时开关机与 WOL 状态、主板电压/VBAT 预警与 RAPL 功耗监控、PC Speaker 蜂鸣器、电源键短按切灯与 Reset 安全恢复 DHCP。
 platform                   = x86
 source                     = thirdparty
 category                   = system
@@ -15,4 +15,4 @@ service_port               = 18613
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.1.1 休眠友好优化：drivetemp 温度轮询从每 2 秒节流至每 30 秒并缓存（减少 15 倍 ATA 查询，降低对机械盘休眠计时的干扰）；更新 manifest 仓库链接。
+changelog                  = v1.2.0 重大升级：新增 wakealarm 定时开关机与双网口 WOL 状态面板（实机 S5 验证通过）；新增 DMI 机型三重校验；新增 IT8613E 主板电压（AVCC3/3VSB/VBAT 纽扣电池预警）、Intel RAPL 四域功耗与 CPU 主频监控；新增可选风扇 0 RPM 静音停转与 1.5s 起转助推；新增 PC Speaker 蜂鸣器报警与试响；新增休眠静默计时与迅雷 20 分钟写入冲突提示。

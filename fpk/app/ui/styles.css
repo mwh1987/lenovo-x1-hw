@@ -863,6 +863,12 @@ html, body {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+.jw-params {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
 .fan-params {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1161,6 +1167,6 @@ html, body {
 }
 @media (max-width: 560px) {
   .app-shell { padding: 10px 10px 80px; }
-  .kpi-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches { grid-template-columns: 1fr; }
+  .kpi-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches, .jw-params { grid-template-columns: 1fr; }
   .save-bar { width: calc(100% - 20px); justify-content: space-between; border-radius: 12px; }
 }

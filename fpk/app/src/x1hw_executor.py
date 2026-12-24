@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.3.1
+Version: 1.4.0
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.3.1"
+EXECUTOR_VERSION = "1.4.0"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -119,6 +119,61 @@ DEFAULT_CONFIG = {
         "locate_beep": False,
         "poweroff_beep": False,
     },
+    "journal_watch": {
+        "enabled": True,
+        "storage_io": True,
+        "oom_mce": True,
+        "service_fail": True,
+        "ssh_bruteforce": True,
+        "ssh_threshold": 5,
+        "hold_sec": 120,
+        "beep_on_alert": True,
+        "ssh_beep": False,
+    },
+}
+
+JOURNAL_CRITICAL_UNITS = {
+    "docker.service",
+    "containerd.service",
+    "smbd.service",
+    "nmbd.service",
+    "nfs-server.service",
+    "mdmonitor.service",
+    "filestor_service.service",
+    "network_service.service",
+    "trim_app_center.service",
+    "extdev_service.service",
+    "dlcenter.service",
+    "postgresql.service",
+    "nginx.service",
+}
+
+JOURNAL_STORAGE_RE = re.compile(
+    r"(?:\bBuffer I/O error\b|\bI/O error, dev\b|\bEXT4-fs error\b|\bBTRFS (?:error|critical)\b"
+    r"|\bata\d+(?:\.\d+)?: .*(?:failed command|COMRESET failed|exception Emask)\b"
+    r"|Sense Key.*(?:Medium Error|Hardware Error)"
+    r"|\bmd\d+:.*(?:faulty|Disk failure|degraded)\b"
+    r"|\b(?:DegradedArray|FailSpare|DeviceDisappeared)\b)",
+    re.IGNORECASE,
+)
+JOURNAL_OOM_MCE_RE = re.compile(
+    r"(?:\bOut of memory: Killed process\b|\bmce:\s*\[Hardware Error\]|\b\[Hardware Error\])",
+    re.IGNORECASE,
+)
+JOURNAL_SVC_FAIL_RE = re.compile(
+    r"(?:Failed with result|entered failed state|Failed to start)",
+    re.IGNORECASE,
+)
+JOURNAL_SSH_FAIL_RE = re.compile(
+    r"(?:\bFailed password for\b|\bInvalid user\b)",
+    re.IGNORECASE,
+)
+
+JOURNAL_LABELS = {
+    "storage_io": "存储 I/O 异常",
+    "oom_mce": "OOM / 硬件错误",
+    "service_fail": "关键服务失败",
+    "ssh_bruteforce": "SSH 爆破尝试",
 }
 
 SLOT_TO_OFFSET = {
@@ -340,7 +395,172 @@ def sanitize_config(raw):
         except (TypeError, ValueError):
             pass
 
+    if isinstance(raw.get("journal_watch"), dict):
+        jw = raw["journal_watch"]
+        cfg["journal_watch"]["enabled"] = bool(jw.get("enabled", True))
+        cfg["journal_watch"]["storage_io"] = bool(jw.get("storage_io", True))
+        cfg["journal_watch"]["oom_mce"] = bool(jw.get("oom_mce", True))
+        cfg["journal_watch"]["service_fail"] = bool(jw.get("service_fail", True))
+        cfg["journal_watch"]["ssh_bruteforce"] = bool(jw.get("ssh_bruteforce", True))
+        cfg["journal_watch"]["beep_on_alert"] = bool(jw.get("beep_on_alert", True))
+        cfg["journal_watch"]["ssh_beep"] = bool(jw.get("ssh_beep", False))
+        try:
+            cfg["journal_watch"]["ssh_threshold"] = max(2, min(30, int(jw.get("ssh_threshold", 5))))
+            cfg["journal_watch"]["hold_sec"] = max(15, min(600, int(jw.get("hold_sec", 120))))
+        except (TypeError, ValueError):
+            pass
+
     return cfg
+
+
+def decode_journal_msg(raw_msg):
+    if isinstance(raw_msg, str):
+        return raw_msg
+    if isinstance(raw_msg, list):
+        try:
+            return bytes(b & 0xFF for b in raw_msg).decode("utf-8", errors="ignore")
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def classify_journal_entry(entry, jw_cfg, ssh_hits, now_mono):
+    """Classify one journalctl JSON record into (category, short_msg) or None.
+
+    Pure function for unit testing; strictly guards against self-loop noise
+    and harmless system units (nut-server, trim_miniscreen, trim_wayland).
+    """
+    if not isinstance(entry, dict) or not jw_cfg.get("enabled", True):
+        return None
+    unit_src = str(entry.get("_SYSTEMD_UNIT") or "")
+    ident = str(entry.get("SYSLOG_IDENTIFIER") or "")
+    transport = str(entry.get("_TRANSPORT") or "")
+    msg = decode_journal_msg(entry.get("MESSAGE")).strip()
+    if not msg:
+        return None
+    # Self-loop guard: never react to our own log lines
+    if unit_src == "lenovo-x1-hw.service" or "lenovo-x1-hw" in ident or "[lenovo-x1-hw]" in msg:
+        return None
+
+    short_msg = re.sub(r"\s+", " ", msg)[:160]
+
+    if transport == "kernel" or ident in ("kernel", "mdadm", "smartd"):
+        if jw_cfg.get("storage_io", True) and JOURNAL_STORAGE_RE.search(msg):
+            return "storage_io", short_msg
+        if jw_cfg.get("oom_mce", True) and JOURNAL_OOM_MCE_RE.search(msg):
+            return "oom_mce", short_msg
+
+    if jw_cfg.get("service_fail", True) and (ident == "systemd" or unit_src == "init.scope"):
+        target_unit = str(entry.get("UNIT") or "")
+        if target_unit in JOURNAL_CRITICAL_UNITS and JOURNAL_SVC_FAIL_RE.search(msg):
+            return "service_fail", f"{target_unit}: {short_msg}"[:160]
+        if not target_unit and JOURNAL_SVC_FAIL_RE.search(msg):
+            for u in JOURNAL_CRITICAL_UNITS:
+                if u in msg:
+                    return "service_fail", short_msg
+
+    if jw_cfg.get("ssh_bruteforce", True) and ident in ("sshd", "sshd-session"):
+        if JOURNAL_SSH_FAIL_RE.search(msg):
+            ssh_hits.append(now_mono)
+            cutoff = now_mono - 120.0
+            while ssh_hits and ssh_hits[0] < cutoff:
+                ssh_hits.popleft()
+            threshold = max(2, min(30, int(jw_cfg.get("ssh_threshold", 5))))
+            if len(ssh_hits) >= threshold:
+                count = len(ssh_hits)
+                ssh_hits.clear()
+                return "ssh_bruteforce", f"120s 内 {count} 次 SSH 登录失败 ({short_msg})"[:160]
+
+    return None
+
+
+class JournalWatcher:
+    """Zero-dependency read-only journalctl -f -n 0 -o json listener."""
+
+    def __init__(self, get_cfg_fn, on_match_fn):
+        self._get_cfg = get_cfg_fn
+        self._on_match = on_match_fn
+        self._stop = threading.Event()
+        self._proc = None
+        self._thread = None
+        self._lock = threading.Lock()
+        self.active = False
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._terminate_proc()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self.active = False
+
+    def _terminate_proc(self):
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _loop(self):
+        jbin = shutil.which("journalctl")
+        if not jbin:
+            return
+        ssh_hits = collections.deque(maxlen=64)
+        while not self._stop.is_set():
+            jw_cfg = self._get_cfg().get("journal_watch", {})
+            if not jw_cfg.get("enabled", True):
+                self.active = False
+                self._terminate_proc()
+                self._stop.wait(2.0)
+                continue
+            try:
+                proc = subprocess.Popen(
+                    [jbin, "-f", "-n", "0", "-o", "json", "--no-pager"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError:
+                self.active = False
+                self._stop.wait(5.0)
+                continue
+            with self._lock:
+                self._proc = proc
+            self.active = True
+            try:
+                while not self._stop.is_set():
+                    if not self._get_cfg().get("journal_watch", {}).get("enabled", True):
+                        break
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    res = classify_journal_entry(entry, self._get_cfg().get("journal_watch", {}), ssh_hits, time.monotonic())
+                    if res is not None:
+                        cat, short_msg = res
+                        self._on_match(cat, short_msg)
+            finally:
+                self.active = False
+                self._terminate_proc()
+            if not self._stop.is_set():
+                self._stop.wait(2.0)
 
 
 def get_configured_datadir():
@@ -1563,6 +1783,55 @@ def main():
     cur_status_alert_reason = None
     cur_poweroff_cd = None
 
+    # Journald read-only alert listener state (protected by jw_lock)
+    jw_lock = threading.Lock()
+    jw_matches = collections.deque(maxlen=10)
+    jw_matched_count = 0
+    jw_alert_cat = None
+    jw_alert_msg = None
+    jw_alert_until = 0.0
+    jw_ssh_until = 0.0
+    jw_last_beep_ts = {}
+    jw_pending_publish = False
+
+    def handle_journal_match(cat, short_msg, override_hold=None, is_drill=False):
+        nonlocal jw_matched_count, jw_alert_cat, jw_alert_msg, jw_alert_until, jw_ssh_until, jw_pending_publish
+        now_m = time.monotonic()
+        jw_cfg = cfg.get("journal_watch", {})
+        label = JOURNAL_LABELS.get(cat, cat)
+        tag = "[演练] " if is_drill else ""
+        hold = override_hold if override_hold is not None else max(15, min(600, int(jw_cfg.get("hold_sec", 120))))
+        ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with jw_lock:
+            if not is_drill:
+                jw_matched_count += 1
+            jw_matches.append({"time": ts_str, "category": cat, "label": f"{tag}{label}", "msg": short_msg})
+            if cat == "ssh_bruteforce":
+                jw_ssh_until = max(jw_ssh_until, now_m + (override_hold or 30))
+            else:
+                jw_alert_cat = cat
+                jw_alert_msg = f"{tag}{short_msg}"
+                jw_alert_until = max(jw_alert_until, now_m + hold)
+            jw_pending_publish = True
+        log(f"日志联动告警 {tag}{label}: {short_msg[:120]}")
+        if jw_cfg.get("beep_on_alert", True):
+            if cat == "ssh_bruteforce":
+                if jw_cfg.get("ssh_beep", False) and can_beep(critical=False):
+                    if now_m - jw_last_beep_ts.get(cat, -999.0) >= 120.0:
+                        jw_last_beep_ts[cat] = now_m
+                        beep_async("double")
+            elif cat in ("storage_io", "oom_mce"):
+                if can_beep(critical=True) and (now_m - jw_last_beep_ts.get(cat, -999.0) >= 120.0):
+                    jw_last_beep_ts[cat] = now_m
+                    beep_async("alarm")
+            elif cat == "service_fail":
+                if can_beep(critical=False) and (now_m - jw_last_beep_ts.get(cat, -999.0) >= 180.0):
+                    jw_last_beep_ts[cat] = now_m
+                    beep_async("raid")
+
+    journal_watcher = JournalWatcher(lambda: cfg, handle_journal_match)
+    journal_watcher.start()
+
     # Interactive action overrides
     last_action_id = None
     locate_slot = None
@@ -1592,18 +1861,27 @@ def main():
         cd_sec = compute_poweroff_countdown_sec(
             datetime.datetime.now(), cfg["power_schedule"], time.monotonic() - _started_mono
         )
+        now_m = time.monotonic()
+        with jw_lock:
+            j_cat = jw_alert_cat if now_m < jw_alert_until else None
+            j_rem = max(0, int(round(jw_alert_until - now_m))) if j_cat else 0
+            j_ssh = (now_m < jw_ssh_until)
         if al_enabled and (fan_stall_boost or sensor_fail_active or overheat_active):
             reason = "风扇停转" if fan_stall_boost else ("传感器失效" if sensor_fail_active else "持续高温")
-            return "orange_fast", reason, True, cd_sec
+            return "orange_fast", reason, True, cd_sec, j_ssh
+        if al_enabled and j_cat in ("storage_io", "oom_mce"):
+            return "orange_fast", JOURNAL_LABELS.get(j_cat, "日志告警"), True, cd_sec, j_ssh
         if al_enabled and raid_degraded:
-            return "orange_slow", "阵列降级", True, cd_sec
+            return "orange_slow", "阵列降级", True, cd_sec, j_ssh
+        if al_enabled and j_cat == "service_fail":
+            return "orange_slow", JOURNAL_LABELS.get(j_cat, "服务失败"), True, cd_sec, j_ssh
         if cd_enabled and cd_sec is not None and 0 < cd_sec <= 120:
-            return "white_blink", "关机倒计时", False, cd_sec
+            return "white_blink", "关机倒计时", False, cd_sec, j_ssh
         if disk_states and all(st == "absent" for st in disk_states.values()):
-            return "orange_on", "无硬盘", True, cd_sec
+            return "orange_on", "无硬盘", True, cd_sec, j_ssh
         if vbat_led and cached_voltages.get("vbat_low") and not in_night:
-            return "orange_on", "CMOS 电池偏低", False, cd_sec
-        return None, None, False, cd_sec
+            return "orange_on", "CMOS 电池偏低", False, cd_sec, j_ssh
+        return None, None, False, cd_sec, j_ssh
 
     def publish_status(hdd_t=None, cpu_t=None, cpu_avg=None):
         hdd_idle_sec = None if prev_hdd_rw is None else int(max(0.0, time.monotonic() - last_hdd_io_ts))
@@ -1612,7 +1890,19 @@ def main():
             cfg["power_schedule"]["wake_time"],
             cfg["power_schedule"]["weekdays"],
         )
-        al_mode, al_reason, _, cd_sec = compute_status_alert()
+        al_mode, al_reason, _, cd_sec, j_ssh = compute_status_alert()
+        now_m = time.monotonic()
+        with jw_lock:
+            j_cat = jw_alert_cat if now_m < jw_alert_until else None
+            j_rem = max(0, int(round(jw_alert_until - now_m))) if j_cat else 0
+            j_msg = jw_alert_msg if j_cat else None
+            j_ssh_rem = max(0, int(round(jw_ssh_until - now_m))) if now_m < jw_ssh_until else 0
+            j_cnt = jw_matched_count
+            j_recent = list(jw_matches)
+            if not j_cat and j_ssh:
+                j_cat = "ssh_bruteforce"
+                j_rem = j_ssh_rem
+                j_msg = j_recent[-1]["msg"] if j_recent else ""
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -1638,6 +1928,17 @@ def main():
             "raid_degraded": raid_degraded,
             "overheat_active": overheat_active,
             "poweroff_countdown_sec": cd_sec,
+            "journal_watch": {
+                "active": journal_watcher.active,
+                "alert_active": bool(j_cat),
+                "alert_category": j_cat,
+                "alert_label": JOURNAL_LABELS.get(j_cat, "") if j_cat else "",
+                "alert_message": j_msg or "",
+                "alert_remaining_sec": j_rem,
+                "ssh_alert_active": j_ssh,
+                "matched_count": j_cnt,
+                "recent_matches": j_recent,
+            },
             "lan_ok": lan_ok,
             "disk_states": {str(k): v for k, v in disk_states.items()},
             "disks": disk_meta,
@@ -1680,6 +1981,7 @@ def main():
     def poll_config_and_actions(now):
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
         nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
+        nonlocal jw_alert_cat, jw_alert_msg, jw_alert_until, jw_ssh_until
         nonlocal last_fan_poll, last_led_poll
 
         if data_dir and os.path.isdir(data_dir):
@@ -1788,6 +2090,18 @@ def main():
                         else:
                             ok = beep_async(preset)
                             log(f"界面操作: 蜂鸣器试响 ({preset}) -> {'已播放' if ok else 'PC Speaker 不可用'}")
+                    elif kind == "clear_journal_alert":
+                        with jw_lock:
+                            jw_alert_cat = None
+                            jw_alert_msg = None
+                            jw_alert_until = 0.0
+                            jw_ssh_until = 0.0
+                        log("界面操作: 已清除日志联动告警")
+                    elif kind == "test_journal_alert":
+                        cat = str(act.get("category") or "storage_io")
+                        if cat not in JOURNAL_LABELS:
+                            cat = "storage_io"
+                        handle_journal_match(cat, f"模拟 {JOURNAL_LABELS[cat]} 演练事件", override_hold=10, is_drill=True)
                     elif kind == "poweroff_now":
                         arm_next = bool(act.get("arm_next", True))
                         if arm_next and cfg["power_schedule"]["enabled"]:
@@ -1815,6 +2129,7 @@ def main():
             or rst_press_ts is not None
             or now < locate_until
             or now < led_test_until
+            or now < jw_ssh_until
             or cur_status_alert_mode == "orange_fast"
         ):
             return ACTIVE_TICK
@@ -1862,7 +2177,7 @@ def main():
         loc_active = (locate_slot is not None and now < locate_until)
         br_preview = (now < breath_preview_until)
         keep_alerts = bool(cfg["night_mode"].get("keep_alerts", True))
-        al_mode, al_reason, al_critical, cd_sec = compute_status_alert()
+        al_mode, al_reason, al_critical, cd_sec, j_ssh = compute_status_alert()
         cur_status_alert_mode = al_mode
         cur_status_alert_reason = al_reason
         cur_poweroff_cd = cd_sec
@@ -1904,7 +2219,7 @@ def main():
                 return
             # Night mode keeping critical alerts visible
             lan_white.set(0)
-            lan_blue.set(0 if lan_ok else (1 if blink_phase else 0))
+            lan_blue.set(1 if ((not lan_ok and blink_phase) or (j_ssh and fast_blink)) else 0)
             for slot, (w_pin, o_pin) in disk_pins.items():
                 w_pin.set(0)
                 if loc_active and slot == locate_slot:
@@ -1916,7 +2231,10 @@ def main():
             apply_status_led(False)
             return
 
-        if lan_ok:
+        if j_ssh:
+            lan_white.set(0)
+            lan_blue.set(1 if fast_blink else 0)
+        elif lan_ok:
             lan_white.set(1)
             lan_blue.set(0)
         else:
@@ -2207,6 +2525,12 @@ def main():
                 poll_config_and_actions(now)
                 last_cfg_poll = now
 
+            if jw_pending_publish:
+                with jw_lock:
+                    jw_pending_publish = False
+                apply_leds(now)
+                publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
+
             if cfg["standby"]["enabled"] and (now - last_sb_poll >= cfg["standby"]["poll_interval_sec"]):
                 new_sleeping = poll_sleeping_hdds()
                 if new_sleeping != sleeping_devs:
@@ -2287,6 +2611,7 @@ def main():
             else:
                 time.sleep(timeout)
     finally:
+        journal_watcher.stop()
         if pwr_fd is not None:
             try:
                 os.close(pwr_fd)

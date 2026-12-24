@@ -134,9 +134,18 @@ try:
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "beep", "preset": "ok"}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["queued"]["preset"] == "ok"
 
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}}, headers={"X-Trim-Isadmin": "true"})
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_journal_alert", "category": "storage_io"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["category"] == "storage_io"
+
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_journal_alert", "category": "bogus"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 400
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "clear_journal_alert"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}, "journal_watch": {"enabled": True, "ssh_threshold": 1}}, headers={"X-Trim-Isadmin": "true"})
     d = json.loads(raw)
-    assert code == 200 and d["config"]["alerts"]["enabled"] is False and d["config"]["buzzer"]["reset_beep"] is True
+    assert code == 200 and d["config"]["alerts"]["enabled"] is False and d["config"]["buzzer"]["reset_beep"] is True and d["config"]["journal_watch"]["ssh_threshold"] == 2
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65

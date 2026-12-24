@@ -60,6 +60,8 @@
     activeTab: "overview",
     selectedSlot: null,
     ledTestDuration: 5,
+    zramFormDirty: false,
+    zramFormInit: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -745,7 +747,7 @@
 
     $("install-cmd").textContent = data.install_cmd || "";
     $("uninstall-cmd").textContent = data.uninstall_cmd || "";
-    $("footer-info").textContent = `联想 X1 硬件助手 v${data.app_version || "1.3.0"} · GeminiLake + IT8613E · 零外部依赖`;
+    $("footer-info").textContent = `联想 X1 硬件助手 v${data.app_version || "1.6.0"} · GeminiLake + IT8613E · 零外部依赖`;
     const gwText = data.gateway_mode ? "统一网关 app.sock" : "本地回环";
     $("footer-priv").textContent = data.api_dropped_priv
       ? `${gwText} · API 已降权 (${data.api_user || "nobody"})`
@@ -773,7 +775,7 @@
       deployPill.textContent = data.executor_installed ? "未上报状态" : "未就绪";
       banner.className = "banner";
       $("banner-title").textContent = data.executor_installed ? "等待执行器上报实时状态" : "硬件执行器尚未启动";
-      $("banner-desc").textContent = "若刚完成安装请稍候几秒；否则请前往「按键与系统 → 高级运维与排错」检查日志。";
+      $("banner-desc").textContent = "若刚完成安装请稍候几秒；否则请前往「内存与系统 → 高级运维与排错」检查日志。";
       banner.classList.remove("hidden");
     } else if (data.executor_outdated) {
       pill.className = "status-pill pill-warn";
@@ -1136,8 +1138,129 @@
       </li>
     `).join("") : '<li class="event-empty">暂无事件记录</li>';
 
+    renderZramCard(st);
+
     if (state.activeTab === "overview") renderTrendChart();
     if (state.activeTab === "fan") renderCurveChart();
+  }
+
+  function fmtMb(mb) {
+    if (mb == null || Number.isNaN(Number(mb))) return "—";
+    const v = Number(mb);
+    if (v >= 1024) return `${(v / 1024).toFixed(2)} GiB`;
+    if (v === 0) return "0 B";
+    return `${v.toFixed(v < 10 ? 1 : 0)} MiB`;
+  }
+
+  function renderZramCard(st) {
+    const z = st.zram;
+    const pill = $("zram-state-pill");
+    if (!z || !z.mem) {
+      pill.className = "status-pill pill-muted";
+      pill.textContent = "等待采样";
+      return;
+    }
+
+    const mem = z.mem || {};
+    const mm = z.mm_stat || null;
+    if (z.active) {
+      pill.className = "status-pill pill-ok";
+      pill.textContent = `zram0 运行中 · ${z.algo || "lz4"} · ${fmtMb(z.disksize_mb)}`;
+    } else if (z.present) {
+      pill.className = "status-pill pill-warn";
+      pill.textContent = "zram0 未启用";
+    } else {
+      pill.className = "status-pill pill-muted";
+      pill.textContent = "未加载 zram 模块";
+    }
+
+    $("zram-mem-avail").textContent = fmtMb(mem.avail_mb);
+    $("zram-mem-sub").textContent = `总计 ${fmtMb(mem.total_mb)} · 缓存 ${fmtMb(mem.cached_mb)}`;
+
+    if (mm && mm.ratio > 0) {
+      $("zram-ratio").textContent = `${mm.ratio.toFixed(2)} : 1`;
+      $("zram-ratio-sub").textContent = `原始 ${fmtMb(mm.orig_mb)} → 实占 ${fmtMb(mm.mem_used_mb)}`;
+    } else {
+      $("zram-ratio").textContent = z.active ? "待压缩" : "—";
+      $("zram-ratio-sub").textContent = z.active ? `峰值 ${fmtMb(mm ? mm.mem_used_max_mb : 0)}` : "zram0 未激活";
+    }
+
+    $("zram-saved").textContent = mm ? fmtMb(mm.saved_mb) : "—";
+    $("zram-saved-sub").textContent = mm ? `same_pages ${mm.same_pages || 0} · 峰值 ${fmtMb(mm.mem_used_max_mb)}` : "—";
+
+    const dsUsed = Number(z.disk_swap_used_mb || 0);
+    const dsEl = $("zram-disk-swap");
+    dsEl.textContent = fmtMb(dsUsed);
+    dsEl.className = `zram-kpi-val ${dsUsed === 0 ? "ok" : "warn"}`;
+    $("zram-disk-swap-sub").textContent = dsUsed === 0 ? "完全命中内存压缩，零写盘" : "部分冷页已溢写 SSD";
+
+    const swaps = z.swaps || [];
+    $("zram-swap-bars").innerHTML = swaps.length ? swaps.map((s) => {
+      const pct = s.size_mb > 0 ? Math.min(100, (s.used_mb / s.size_mb) * 100) : 0;
+      const cls = s.is_zram ? "zswap-fill" : "zswap-fill disk";
+      return `
+        <div class="zswap-row">
+          <span class="zswap-label">${escapeHtml(s.path)} (p=${s.prio})</span>
+          <div class="zswap-track"><div class="${cls}" style="width:${pct.toFixed(1)}%"></div></div>
+          <span class="zswap-val">${fmtMb(s.used_mb)} / ${fmtMb(s.size_mb)}</span>
+        </div>`;
+    }).join("") : '<div class="muted">当前无活动 Swap 设备</div>';
+
+    const chip = (txt, cls = "pill-muted") => `<span class="status-pill ${cls}">${escapeHtml(txt)}</span>`;
+    $("zram-chips").innerHTML = [
+      chip(`swappiness ${z.swappiness ?? "—"}`, "pill-info"),
+      chip(`page-cluster ${z.page_cluster ?? "—"}`),
+      chip(`PSI avg10 ${Number(z.psi_some_avg10 || 0).toFixed(2)}`, (z.psi_some_avg10 || 0) > 1 ? "pill-warn" : "pill-ok"),
+      chip(`oom_kill ${z.oom_kill ?? 0}`, (z.oom_kill || 0) > 0 ? "pill-danger" : "pill-ok"),
+      chip(z.zswap_enabled ? "zswap: 开 (警告: 双压缩)" : "zswap: 关 (推荐)", z.zswap_enabled ? "pill-warn" : "pill-ok"),
+      chip(z.service_enabled ? "开机自启: 开" : "开机自启: 关", z.service_enabled ? "pill-ok" : "pill-muted"),
+    ].join("");
+
+    // Populate algo dropdown preserving selection
+    const algoSel = $("zram-algo");
+    const algos = Array.isArray(z.available_algos) && z.available_algos.length ? z.available_algos : ["lz4"];
+    const curSelVal = algoSel.value;
+    const targetOptsKey = algos.join(",");
+    if (algoSel.dataset.opts !== targetOptsKey) {
+      algoSel.innerHTML = algos.map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join("");
+      algoSel.dataset.opts = targetOptsKey;
+      if (state.zramFormDirty && algos.includes(curSelVal)) algoSel.value = curSelVal;
+    }
+
+    // Sync controls only when user hasn't started editing
+    if (!state.zramFormDirty || !state.zramFormInit) {
+      $("zram-enabled").checked = !!z.active;
+      $("zram-size-mb").value = z.configured_size_mb || 1024;
+      const desiredAlgo = z.configured_algo || z.algo || algos[0];
+      if (algos.includes(desiredAlgo)) algoSel.value = desiredAlgo;
+      $("zram-swappiness").value = z.swappiness != null ? z.swappiness : 100;
+      state.zramFormInit = true;
+    }
+
+    const msgEl = $("zram-msg");
+    if (z.last_msg) {
+      msgEl.textContent = z.last_msg;
+      msgEl.className = `zram-msg ${z.last_ok === false ? "err" : "ok"}`;
+    } else if (z.safety_msg) {
+      msgEl.textContent = z.safety_msg;
+      msgEl.className = `zram-msg ${z.safety_ok ? "muted" : "err"}`;
+    }
+
+    const procs = z.top_swap || [];
+    $("zram-procs-summary").textContent = `进程 Swap 占用排行（Top ${procs.length || 10}）`;
+    $("zram-top-tbody").innerHTML = procs.length ? procs.map((p) => `
+      <tr>
+        <td class="mono">${p.pid}</td>
+        <td class="mono"><strong>${escapeHtml(p.name)}</strong></td>
+        <td class="mono">${fmtMb(p.swap_mb)}</td>
+        <td>
+          <div class="zproc-bar-wrap">
+            <div class="zproc-bar-track"><div class="zproc-bar-fill" style="width:${Math.min(100, p.share_pct || 0).toFixed(1)}%"></div></div>
+            <span class="zproc-pct">${Number(p.share_pct || 0).toFixed(1)}%</span>
+          </div>
+        </td>
+      </tr>
+    `).join("") : '<tr><td colspan="4" class="muted">当前无进程占用 Swap</td></tr>';
   }
 
   async function refreshState(forceResetDraft = false) {
@@ -1402,6 +1525,46 @@
     $("copy-log-cmd").addEventListener("click", () => copyText($("log-cmd").textContent, "日志查看命令已复制"));
     $("copy-install-cmd").addEventListener("click", () => copyText($("install-cmd").textContent, "修复命令已复制"));
     $("copy-uninstall-cmd").addEventListener("click", () => copyText($("uninstall-cmd").textContent, "卸载命令已复制"));
+
+    // zram management controls (independent instant actions, not tied to global config dirty bar)
+    ["zram-enabled", "zram-size-mb", "zram-algo", "zram-swappiness"].forEach((id) => {
+      $(id).addEventListener("input", () => { state.zramFormDirty = true; });
+      $(id).addEventListener("change", () => { state.zramFormDirty = true; });
+    });
+    document.querySelectorAll("button[data-zram-size]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("zram-size-mb").value = btn.dataset.zramSize;
+        state.zramFormDirty = true;
+      });
+    });
+    $("btn-zram-swappiness").addEventListener("click", async () => {
+      const sw = Math.round(clampNum($("zram-swappiness").value, 0, 200, 100));
+      $("zram-swappiness").value = sw;
+      state.zramFormDirty = false;
+      await sendAction({ action: "zram_set_swappiness", swappiness: sw }, `已发送 swappiness=${sw} 应用指令`);
+    });
+    $("btn-zram-apply").addEventListener("click", async () => {
+      const z = (state.latest && state.latest.status && state.latest.status.zram) || {};
+      const enabled = $("zram-enabled").checked;
+      const sizeMb = Math.round(clampNum($("zram-size-mb").value, 256, 4096, 1024));
+      const algo = $("zram-algo").value || "lz4";
+      const sw = Math.round(clampNum($("zram-swappiness").value, 0, 200, 100));
+      $("zram-size-mb").value = sizeMb;
+      $("zram-swappiness").value = sw;
+
+      const curSize = Math.round(Number(z.disksize_mb || 0));
+      const needsSwapoff = !!z.active && (!enabled || sizeMb !== curSize || algo !== z.algo);
+      if (needsSwapoff) {
+        const margin = z.safety_margin_mb || 128;
+        const tip = enabled
+          ? `将临时 swapoff 并重建 zram0 为 ${sizeMb} MiB / ${algo}（需物理可用内存 > 已用 + ${margin} MiB）。确定继续？`
+          : `将停用并取消开机自启 zram0（需物理可用内存 > 已用 + ${margin} MiB）。确定继续？`;
+        if (!window.confirm(tip)) return;
+      }
+      state.zramFormDirty = false;
+      await sendAction({ action: "zram_apply", enabled, size_mb: sizeMb, algo, swappiness: sw }, "已提交 zram 配置，请等待执行器安全应用...");
+      setTimeout(() => refreshState(false), 2200);
+    });
 
     // Interactive SVG tooltips
     const trendWrap = $("trend-chart-wrap");

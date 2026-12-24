@@ -1,7 +1,7 @@
 appname                    = lenovo-x1-hw
-version                    = 1.5.0
+version                    = 1.6.0
 display_name               = 联想 X1 硬件助手
-desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），内置统一声光策略总线（硬件状态机 + 只读 journald + 只读飞牛事件日志，支持锁存告警直到手动确认）；5 栏统筹「总览 / 声光与告警 / 风扇温控 / 电源与唤醒 / 按键与系统」，含浅/深双主题、5 盘位立面抽屉、PWM 20 低速助推、wakealarm 定时开关机与 WOL、电压标尺与 RAPL 功耗、电源键切灯与 Reset 安全恢复 DHCP。
+desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），内置统一声光策略总线（硬件状态机 + 只读 journald + 只读飞牛事件日志，支持锁存告警）与轻量 zram 内存压缩监测管理（压缩比/净省/PSI/Top10 进程 + swapoff 防 OOM 安全门禁）；5 栏统筹「总览 / 声光与告警 / 风扇温控 / 电源与唤醒 / 内存与系统」。
 platform                   = x86
 source                     = thirdparty
 category                   = system
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.5.0 架构统筹升级：建立统一「声光策略总线」，汇合 3 路独立采集源（硬件状态机 + 只读 journald + 只读短连接飞牛 eventlogger_service/logger_data.db3，启动跳过历史旧账、升级改表结构自动静默降级）；默认启用「锁存告警直到手动确认」（另可选 1 小时自动消除 / 仅记录不占灯），告别无意义的短时闪烁；彻底统筹 5 栏结构，将全部灯光、声音、休眠灯效、日志监听、规则矩阵与诊断自测（默认折叠）收拢至「声光与告警」，瘦身「按键与系统」仅管物理按键、温度阈值、系统信息与备份；总览页新增统一活动/锁存告警横幅与一键确认清除。
+changelog                  = v1.6.0 新增轻量 zram 内存压缩监测与安全管理 + 按键设置整合：① 新增「内存与 zram 压缩管理」卡片（零唤醒 30s 采集物理可用内存、zram0/swapfile 分离占用、压缩比、净节省内存、same_pages、PSI 压力、oom_kill 及默认折叠的 Top 10 Swap 进程排行）；② 支持实时调节并持久化 vm.swappiness（免 swapoff），以及按内核可用算法安全配置 zram0 启停/容量/算法（强制执行 MemAvailable > zram已用 + 128 MiB 防 OOM 检查，平滑复用 lenovo-x1-zram.service，卸载不删用户 zram）；③ 响应优化：将物理按键与高温阈值设置整合进「声光与告警」，第 5 栏更名为「内存与系统」。

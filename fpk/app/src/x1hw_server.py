@@ -27,7 +27,18 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from x1hw_executor import BEEP_PRESETS, DEFAULT_CONFIG, EXECUTOR_VERSION, FNOS_EVENT_LABELS, JOURNAL_LABELS, LED_TEST_TARGETS, sanitize_config
+from x1hw_executor import (
+    BEEP_PRESETS,
+    DEFAULT_CONFIG,
+    EXECUTOR_VERSION,
+    FNOS_EVENT_LABELS,
+    JOURNAL_LABELS,
+    LED_TEST_TARGETS,
+    ZRAM_ALGO_RE,
+    ZRAM_MAX_SIZE_MB,
+    ZRAM_MIN_SIZE_MB,
+    sanitize_config,
+)
 
 MAX_BODY = 65536
 STATUS_CANDIDATES = (
@@ -51,6 +62,8 @@ ALLOWED_ACTIONS = {
     "clear_all_alerts",
     "test_journal_alert",
     "test_fnos_alert",
+    "zram_set_swappiness",
+    "zram_apply",
     "poweroff_now",
 }
 
@@ -344,6 +357,31 @@ def make_handler(data_dir, static_dir=None, gateway_prefix="", gateway_mode=Fals
                         self.send_json(400, {"ok": False, "error": "unsupported fnos event category"})
                         return
                     payload["category"] = cat
+                elif act == "zram_set_swappiness":
+                    try:
+                        sw = int(body.get("swappiness"))
+                    except (TypeError, ValueError):
+                        self.send_json(400, {"ok": False, "error": "invalid swappiness"})
+                        return
+                    if sw < 0 or sw > 200:
+                        self.send_json(400, {"ok": False, "error": "swappiness must be 0..200"})
+                        return
+                    payload["swappiness"] = sw
+                elif act == "zram_apply":
+                    try:
+                        size_mb = int(body.get("size_mb", 1024))
+                        sw = int(body.get("swappiness", 100))
+                    except (TypeError, ValueError):
+                        self.send_json(400, {"ok": False, "error": "invalid zram numeric params"})
+                        return
+                    algo = str(body.get("algo") or "lz4").strip().lower()
+                    if not ZRAM_ALGO_RE.match(algo):
+                        self.send_json(400, {"ok": False, "error": "invalid zram algorithm"})
+                        return
+                    payload["enabled"] = bool(body.get("enabled", True))
+                    payload["size_mb"] = max(ZRAM_MIN_SIZE_MB, min(ZRAM_MAX_SIZE_MB, size_mb))
+                    payload["algo"] = algo
+                    payload["swappiness"] = max(0, min(200, sw))
                 elif act == "poweroff_now":
                     payload["arm_next"] = bool(body.get("arm_next", True))
                 write_json_atomic(action_path, payload)

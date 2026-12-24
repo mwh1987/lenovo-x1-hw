@@ -153,6 +153,19 @@ try:
     d = json.loads(raw)
     assert code == 200 and d["config"]["alerts"]["hold_mode"] == "1h" and d["config"]["journal_watch"]["ssh_threshold"] == 2 and d["config"]["fnos_events"]["poll_interval_sec"] == 10
 
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_set_swappiness", "swappiness": 120}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["swappiness"] == 120
+
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_set_swappiness", "swappiness": 250}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 400
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_apply", "enabled": True, "size_mb": 99999, "algo": "zstd", "swappiness": 250}, headers={"X-Trim-Isadmin": "true"})
+    q = json.loads(raw)["queued"]
+    assert code == 200 and q["size_mb"] == 4096 and q["algo"] == "zstd" and q["swappiness"] == 200, (code, q)
+
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_apply", "enabled": True, "size_mb": 1024, "algo": "bad;algo", "swappiness": 100}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 400
+
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65
     print("    Unix Socket Gateway API smoke test OK")

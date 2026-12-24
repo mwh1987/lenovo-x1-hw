@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.5.0
+Version: 1.6.0
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.5.0"
+EXECUTOR_VERSION = "1.6.0"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -147,6 +147,19 @@ DEFAULT_CONFIG = {
 
 ALERT_HOLD_MODES = ("latch", "1h", "log_only")
 FNOS_EVENT_DB_PATH = "/usr/trim/var/eventlogger_service/logger_data.db3"
+
+ZRAM_SCRIPT_PATH = "/usr/local/sbin/lenovo-x1-zram.sh"
+ZRAM_SERVICE_NAME = "lenovo-x1-zram.service"
+ZRAM_SERVICE_PATH = f"/etc/systemd/system/{ZRAM_SERVICE_NAME}"
+ZRAM_SYSCTL_PATH = "/etc/sysctl.d/99-zram.conf"
+ZRAM_ENABLE_LINK = f"/etc/systemd/system/multi-user.target.wants/{ZRAM_SERVICE_NAME}"
+ZRAM_SYS_DIR = "/sys/block/zram0"
+ZRAM_SAFETY_MARGIN_MB = 128
+ZRAM_PRIO = 100
+ZRAM_MIN_SIZE_MB = 256
+ZRAM_MAX_SIZE_MB = 4096
+ZRAM_FALLBACK_ALGOS = ("lz4", "lz4hc", "zstd", "lzo-rle", "lzo", "deflate")
+ZRAM_ALGO_RE = re.compile(r"^[a-z0-9-]{2,16}$")
 
 JOURNAL_CRITICAL_UNITS = {
     "docker.service",
@@ -1330,6 +1343,468 @@ def set_rtc_wakealarm(epoch):
         return False
 
 
+def parse_zram_algos(raw_text):
+    """Parse /sys/block/zram0/comp_algorithm -> (active_algo, available_list)."""
+    active = ""
+    algos = []
+    for tok in (raw_text or "").split():
+        if tok.startswith("[") and tok.endswith("]") and len(tok) > 2:
+            name = tok[1:-1]
+            active = name
+        else:
+            name = tok
+        if ZRAM_ALGO_RE.match(name) and name not in algos:
+            algos.append(name)
+    return active, algos
+
+
+def parse_meminfo(text):
+    """Parse /proc/meminfo text into MiB metrics."""
+    kb = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        k, rest = line.split(":", 1)
+        parts = rest.strip().split()
+        if parts and parts[0].isdigit():
+            kb[k.strip()] = int(parts[0])
+    total = kb.get("MemTotal", 0)
+    avail = kb.get("MemAvailable", kb.get("MemFree", 0))
+    free = kb.get("MemFree", 0)
+    cached = kb.get("Cached", 0) + kb.get("Buffers", 0)
+    stotal = kb.get("SwapTotal", 0)
+    sfree = kb.get("SwapFree", 0)
+    sused = max(0, stotal - sfree)
+    return {
+        "total_mb": round(total / 1024.0, 1),
+        "avail_mb": round(avail / 1024.0, 1),
+        "free_mb": round(free / 1024.0, 1),
+        "used_mb": round(max(0, total - avail) / 1024.0, 1),
+        "cached_mb": round(cached / 1024.0, 1),
+        "swap_total_mb": round(stotal / 1024.0, 1),
+        "swap_free_mb": round(sfree / 1024.0, 1),
+        "swap_used_mb": round(sused / 1024.0, 1),
+    }
+
+
+def parse_swaps(text):
+    """Parse /proc/swaps text into structured device list (MiB)."""
+    items = []
+    for line in (text or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            size_kb = int(parts[2])
+            used_kb = int(parts[3])
+            prio = int(parts[4])
+        except ValueError:
+            continue
+        path = parts[0]
+        items.append({
+            "path": path,
+            "type": parts[1],
+            "size_mb": round(size_kb / 1024.0, 1),
+            "used_mb": round(used_kb / 1024.0, 1),
+            "prio": prio,
+            "is_zram": path.startswith("/dev/zram"),
+        })
+    return items
+
+
+def parse_zram_mm_stat(text):
+    """Parse /sys/block/zram0/mm_stat into MiB and ratio metrics."""
+    vals = []
+    for tok in (text or "").split():
+        try:
+            vals.append(int(tok))
+        except ValueError:
+            break
+    if len(vals) < 3:
+        return None
+    orig_b = vals[0]
+    compr_b = vals[1]
+    mem_used_b = vals[2]
+    mem_limit_b = vals[3] if len(vals) > 3 else 0
+    mem_max_b = vals[4] if len(vals) > 4 else 0
+    same_pages = vals[5] if len(vals) > 5 else 0
+    pages_compacted = vals[6] if len(vals) > 6 else 0
+    ratio = round(orig_b / mem_used_b, 2) if mem_used_b > 0 else 0.0
+    data_ratio = round(orig_b / compr_b, 2) if compr_b > 0 else 0.0
+    saved_b = max(0, orig_b - mem_used_b)
+    return {
+        "orig_mb": round(orig_b / (1024.0 * 1024.0), 1),
+        "compr_mb": round(compr_b / (1024.0 * 1024.0), 1),
+        "mem_used_mb": round(mem_used_b / (1024.0 * 1024.0), 1),
+        "mem_limit_mb": round(mem_limit_b / (1024.0 * 1024.0), 1),
+        "mem_used_max_mb": round(mem_max_b / (1024.0 * 1024.0), 1),
+        "same_pages": same_pages,
+        "pages_compacted": pages_compacted,
+        "ratio": ratio,
+        "data_ratio": data_ratio,
+        "saved_mb": round(saved_b / (1024.0 * 1024.0), 1),
+    }
+
+
+def check_zram_reconfig_safety(mem_avail_mb, zram_used_mb, margin_mb=ZRAM_SAFETY_MARGIN_MB):
+    """Ensure MemAvailable > zram_used + safety_margin before swapoff."""
+    needed = float(zram_used_mb) + float(margin_mb)
+    avail = float(mem_avail_mb)
+    if avail > needed:
+        return True, f"安全检查通过：可用 {avail:.0f} MiB > 需求 {needed:.0f} MiB（含 {margin_mb} MiB 余量）"
+    return False, (
+        f"已拦截危险操作：当前物理可用内存 {avail:.0f} MiB 不足，无法安全回收 "
+        f"zram 已用 {zram_used_mb:.0f} MiB + {margin_mb} MiB 安全余量（共需 {needed:.0f} MiB），"
+        "请先释放内存或仅调整 swappiness"
+    )
+
+
+def _read_text_quiet(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _read_int_quiet(path, default=None):
+    raw = _read_text_quiet(path).strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def read_psi_memory():
+    out = {"some_avg10": 0.0, "full_avg10": 0.0}
+    raw = _read_text_quiet("/proc/pressure/memory")
+    for line in raw.splitlines():
+        if line.startswith("some ") or line.startswith("full "):
+            key = "some_avg10" if line.startswith("some ") else "full_avg10"
+            m = re.search(r"avg10=([0-9.]+)", line)
+            if m:
+                try:
+                    out[key] = round(float(m.group(1)), 2)
+                except ValueError:
+                    pass
+    return out
+
+
+def read_oom_kill_count():
+    for line in _read_text_quiet("/proc/vmstat").splitlines():
+        if line.startswith("oom_kill "):
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                return int(parts[1])
+    return 0
+
+
+def read_top_swap_procs(limit=10):
+    items = []
+    total_kb = 0
+    for status_path in glob.glob("/proc/[0-9]*/status"):
+        pid_s = status_path.split("/")[2]
+        if not pid_s.isdigit():
+            continue
+        raw = _read_text_quiet(status_path)
+        if not raw:
+            continue
+        name = ""
+        swap_kb = 0
+        for line in raw.splitlines():
+            if line.startswith("Name:"):
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("VmSwap:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    swap_kb = int(parts[1])
+                break
+        if swap_kb > 0:
+            total_kb += swap_kb
+            items.append((swap_kb, int(pid_s), name or pid_s))
+    items.sort(key=lambda x: x[0], reverse=True)
+    out = []
+    for swap_kb, pid, name in items[:limit]:
+        out.append({
+            "pid": pid,
+            "name": name,
+            "swap_mb": round(swap_kb / 1024.0, 1),
+            "share_pct": round((swap_kb / total_kb) * 100.0, 1) if total_kb > 0 else 0.0,
+        })
+    return out
+
+
+def read_zram_configured_defaults():
+    algo = "lz4"
+    size_mb = 1024
+    raw = _read_text_quiet(ZRAM_SCRIPT_PATH)
+    if raw:
+        m_algo = re.search(r'^\s*ALGO="([^"]+)"', raw, re.MULTILINE)
+        if m_algo and ZRAM_ALGO_RE.match(m_algo.group(1)):
+            algo = m_algo.group(1)
+        m_size = re.search(r'^\s*SIZE_BYTES="(\d+)"', raw, re.MULTILINE)
+        if m_size:
+            try:
+                mb = int(round(int(m_size.group(1)) / (1024.0 * 1024.0)))
+                if ZRAM_MIN_SIZE_MB <= mb <= ZRAM_MAX_SIZE_MB:
+                    size_mb = mb
+            except ValueError:
+                pass
+    return algo, size_mb
+
+
+def read_zram_status():
+    mem = parse_meminfo(_read_text_quiet("/proc/meminfo"))
+    swaps = parse_swaps(_read_text_quiet("/proc/swaps"))
+    zram_swap = next((s for s in swaps if s["path"] == "/dev/zram0"), None)
+    zram_used_mb = zram_swap["used_mb"] if zram_swap else 0.0
+    disk_swap_used_mb = round(sum(s["used_mb"] for s in swaps if not s["is_zram"]), 1)
+
+    present = os.path.isdir(ZRAM_SYS_DIR)
+    active_algo, avail_algos = parse_zram_algos(_read_text_quiet(os.path.join(ZRAM_SYS_DIR, "comp_algorithm")))
+    disksize_b = _read_int_quiet(os.path.join(ZRAM_SYS_DIR, "disksize"), 0) or 0
+    disksize_mb = round(disksize_b / (1024.0 * 1024.0), 1)
+    mm_stat = parse_zram_mm_stat(_read_text_quiet(os.path.join(ZRAM_SYS_DIR, "mm_stat"))) if present else None
+
+    cfg_algo, cfg_size_mb = read_zram_configured_defaults()
+    swappiness = _read_int_quiet("/proc/sys/vm/swappiness", 60)
+    page_cluster = _read_int_quiet("/proc/sys/vm/page-cluster", 3)
+    psi = read_psi_memory()
+    oom_kill = read_oom_kill_count()
+    zswap_raw = _read_text_quiet("/sys/module/zswap/parameters/enabled").strip().upper()
+    zswap_enabled = zswap_raw in ("Y", "1", "TRUE")
+    safety_ok, safety_msg = check_zram_reconfig_safety(mem["avail_mb"], zram_used_mb, ZRAM_SAFETY_MARGIN_MB)
+
+    return {
+        "present": present,
+        "active": bool(zram_swap),
+        "service_exists": os.path.isfile(ZRAM_SERVICE_PATH) and os.path.isfile(ZRAM_SCRIPT_PATH),
+        "service_enabled": os.path.islink(ZRAM_ENABLE_LINK) or os.path.exists(ZRAM_ENABLE_LINK),
+        "configured_size_mb": int(round(disksize_mb)) if disksize_mb >= ZRAM_MIN_SIZE_MB else cfg_size_mb,
+        "configured_algo": active_algo or cfg_algo,
+        "disksize_mb": disksize_mb,
+        "algo": active_algo or cfg_algo,
+        "available_algos": avail_algos if avail_algos else list(ZRAM_FALLBACK_ALGOS),
+        "mm_stat": mm_stat,
+        "mem": mem,
+        "swaps": swaps,
+        "zram_used_mb": zram_used_mb,
+        "disk_swap_used_mb": disk_swap_used_mb,
+        "swappiness": swappiness,
+        "page_cluster": page_cluster,
+        "psi_some_avg10": psi["some_avg10"],
+        "psi_full_avg10": psi["full_avg10"],
+        "oom_kill": oom_kill,
+        "zswap_enabled": zswap_enabled,
+        "top_swap": read_top_swap_procs(10),
+        "safety_margin_mb": ZRAM_SAFETY_MARGIN_MB,
+        "safety_ok": safety_ok,
+        "safety_msg": safety_msg,
+    }
+
+
+def _write_sysctl_zram(swappiness, page_cluster=0):
+    sw = max(0, min(200, int(swappiness)))
+    pc = max(0, min(8, int(page_cluster)))
+    content = (
+        "# Managed by lenovo-x1-hw (zram tuning)\n"
+        f"vm.swappiness = {sw}\n"
+        f"vm.page-cluster = {pc}\n"
+    )
+    os.makedirs(os.path.dirname(ZRAM_SYSCTL_PATH), exist_ok=True)
+    tmp = ZRAM_SYSCTL_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, ZRAM_SYSCTL_PATH)
+    for proc_p, val in (("/proc/sys/vm/swappiness", sw), ("/proc/sys/vm/page-cluster", pc)):
+        try:
+            with open(proc_p, "w", encoding="utf-8") as f:
+                f.write(f"{val}\n")
+        except OSError as e:
+            log(f"sysctl 写入 {proc_p} 失败: {e}")
+    return sw, pc
+
+
+def apply_zram_swappiness(swappiness):
+    try:
+        sw = int(swappiness)
+    except (TypeError, ValueError):
+        return False, "swappiness 参数无效（需 0–200 整数）"
+    sw = max(0, min(200, sw))
+    try:
+        cur_pc = _read_int_quiet("/proc/sys/vm/page-cluster", 0)
+        _write_sysctl_zram(sw, 0 if cur_pc is None else cur_pc)
+        return True, f"已实时应用并持久化 vm.swappiness = {sw}（无需重建 zram0）"
+    except OSError as e:
+        return False, f"写入 swappiness 失败: {e}"
+
+
+def _find_sbin(name):
+    cand = f"/usr/sbin/{name}"
+    if os.path.isfile(cand):
+        return cand
+    return shutil.which(name) or cand
+
+
+def _render_zram_script(size_mb, algo, prio=ZRAM_PRIO):
+    size_bytes = int(size_mb) * 1024 * 1024
+    modprobe_bin = _find_sbin("modprobe")
+    mkswap_bin = _find_sbin("mkswap")
+    swapon_bin = _find_sbin("swapon")
+    swapoff_bin = _find_sbin("swapoff")
+    return f"""#!/bin/bash
+# Managed by lenovo-x1-hw — zram0 swap service script
+set -euo pipefail
+
+ALGO="{algo}"
+SIZE_BYTES="{size_bytes}"
+PRIO="{prio}"
+DEV="/dev/zram0"
+SYS_DIR="/sys/block/zram0"
+
+start_zram() {{
+  if grep -q "^${{DEV}} " /proc/swaps 2>/dev/null; then
+    exit 0
+  fi
+  if [ ! -d "${{SYS_DIR}}" ]; then
+    {modprobe_bin} zram num_devices=1
+    for _ in $(seq 1 20); do
+      [ -d "${{SYS_DIR}}" ] && break
+      sleep 0.1
+    done
+  fi
+  echo 1 > "${{SYS_DIR}}/reset" 2>/dev/null || true
+  if [ -f "${{SYS_DIR}}/comp_algorithm" ]; then
+    echo "${{ALGO}}" > "${{SYS_DIR}}/comp_algorithm"
+  fi
+  echo "${{SIZE_BYTES}}" > "${{SYS_DIR}}/disksize"
+  {mkswap_bin} "${{DEV}}" >/dev/null
+  {swapon_bin} -p "${{PRIO}}" "${{DEV}}"
+}}
+
+stop_zram() {{
+  if grep -q "^${{DEV}} " /proc/swaps 2>/dev/null; then
+    {swapoff_bin} "${{DEV}}"
+  fi
+  if [ -f "${{SYS_DIR}}/reset" ]; then
+    echo 1 > "${{SYS_DIR}}/reset" 2>/dev/null || true
+  fi
+}}
+
+case "${{1:-}}" in
+  start) start_zram ;;
+  stop) stop_zram ;;
+  *) echo "Usage: $0 {{start|stop}}" >&2; exit 2 ;;
+esac
+"""
+
+
+def _render_zram_service():
+    return f"""[Unit]
+Description=Configure Lenovo X1 zram0 compressed swap
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={ZRAM_SCRIPT_PATH} start
+ExecStop={ZRAM_SCRIPT_PATH} stop
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def apply_zram_config(enabled, size_mb, algo, swappiness):
+    """Apply zram0 configuration safely with mandatory swapoff OOM guard."""
+    try:
+        enabled = bool(enabled)
+        size_mb = max(ZRAM_MIN_SIZE_MB, min(ZRAM_MAX_SIZE_MB, int(size_mb)))
+        swappiness = max(0, min(200, int(swappiness)))
+        algo = str(algo or "lz4").strip().lower()
+    except (TypeError, ValueError):
+        return False, "zram 参数格式无效"
+
+    if not ZRAM_ALGO_RE.match(algo):
+        return False, f"不支持的压缩算法: {algo}"
+
+    cur = read_zram_status()
+    if enabled and not cur["present"]:
+        subprocess.run([_find_sbin("modprobe"), "zram", "num_devices=1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.2)
+        cur = read_zram_status()
+
+    avail_algos = cur["available_algos"]
+    if enabled and algo not in avail_algos:
+        return False, f"内核不支持压缩算法 {algo}（可选: {', '.join(avail_algos)}）"
+
+    cur_active = cur["active"]
+    cur_size_mb = int(round(cur["disksize_mb"])) if cur["disksize_mb"] > 0 else 0
+    cur_algo = cur["algo"]
+    needs_swapoff = cur_active and (not enabled or size_mb != cur_size_mb or algo != cur_algo)
+
+    if needs_swapoff:
+        ok, reason = check_zram_reconfig_safety(cur["mem"]["avail_mb"], cur["zram_used_mb"], ZRAM_SAFETY_MARGIN_MB)
+        if not ok:
+            return False, reason
+
+    try:
+        _write_sysctl_zram(swappiness, 0 if enabled else 3)
+        os.makedirs(os.path.dirname(ZRAM_SCRIPT_PATH), exist_ok=True)
+        with open(ZRAM_SCRIPT_PATH + ".tmp", "w", encoding="utf-8") as f:
+            f.write(_render_zram_script(size_mb, algo, ZRAM_PRIO))
+        os.chmod(ZRAM_SCRIPT_PATH + ".tmp", 0o755)
+        os.replace(ZRAM_SCRIPT_PATH + ".tmp", ZRAM_SCRIPT_PATH)
+
+        with open(ZRAM_SERVICE_PATH + ".tmp", "w", encoding="utf-8") as f:
+            f.write(_render_zram_service())
+        os.chmod(ZRAM_SERVICE_PATH + ".tmp", 0o644)
+        os.replace(ZRAM_SERVICE_PATH + ".tmp", ZRAM_SERVICE_PATH)
+    except OSError as e:
+        return False, f"写入 zram 配置脚本失败: {e}"
+
+    subprocess.run(["systemctl", "daemon-reload"], check=False, timeout=20)
+    try:
+        if not enabled:
+            res = subprocess.run(
+                ["systemctl", "disable", "--now", ZRAM_SERVICE_NAME],
+                capture_output=True, text=True, timeout=60,
+            )
+            after = read_zram_status()
+            if after["active"]:
+                detail = (res.stderr or res.stdout or "").strip()[:120]
+                return False, f"停用 zram0 失败，仍处于激活状态：{detail}"
+            return True, f"已安全停用并取消开机自启 zram0（swappiness={swappiness}）"
+
+        subprocess.run(["systemctl", "enable", ZRAM_SERVICE_NAME], check=False, timeout=20)
+        if needs_swapoff:
+            res = subprocess.run(
+                ["systemctl", "restart", ZRAM_SERVICE_NAME],
+                capture_output=True, text=True, timeout=90,
+            )
+        elif not cur_active:
+            res = subprocess.run(
+                ["systemctl", "start", ZRAM_SERVICE_NAME],
+                capture_output=True, text=True, timeout=45,
+            )
+        else:
+            return True, f"zram0 容量与算法未变，已更新并持久化 swappiness={swappiness}"
+
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip()[:140]
+            return False, f"应用 zram0 失败 (rc={res.returncode}): {detail}"
+        after = read_zram_status()
+        if not after["active"]:
+            return False, "服务已执行，但 /dev/zram0 未出现在 /proc/swaps"
+        return True, (
+            f"已应用并开机自启：zram0 {int(round(after['disksize_mb']))} MiB · "
+            f"{after['algo']} · prio {ZRAM_PRIO} · swappiness={swappiness}"
+        )
+    except subprocess.TimeoutExpired:
+        return False, "执行 systemctl 操作超时，请检查内存压力与服务状态"
+
+
 def compute_next_wake_epoch(now_dt, wake_str, weekdays):
     _, wake_min = parse_hhmm(wake_str, "07:30")
     wh, wm = divmod(wake_min, 60)
@@ -1944,6 +2419,9 @@ def main():
     cached_rapl = {}
     cached_cpu_mhz = None
     cached_rtc = read_rtc_info()
+    cached_zram = read_zram_status()
+    zram_last_msg = ""
+    zram_last_ok = True
     prev_hdd_rw = None
     last_hdd_io_ts = time.monotonic()
     last_overheat_beep_ts = -999.0
@@ -2228,6 +2706,7 @@ def main():
                 "hdd_idle_sec": hdd_idle_sec,
                 "xunlei_running": cached_xunlei,
             },
+            "zram": {**cached_zram, "last_msg": zram_last_msg, "last_ok": zram_last_ok},
             "fan_control_active": (cfg["fan"]["enabled"] and not it87_conflict),
             "fan_sensor_fallback": sensor_fail_active,
             "fan_stall_boost": fan_stall_boost,
@@ -2248,7 +2727,7 @@ def main():
     def poll_config_and_actions(now):
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
         nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
-        nonlocal last_fan_poll, last_led_poll
+        nonlocal last_fan_poll, last_led_poll, cached_zram, zram_last_msg, zram_last_ok
 
         if data_dir and os.path.isdir(data_dir):
             raw, mtime = safe_read_json(os.path.join(data_dir, "config.json"))
@@ -2370,6 +2849,21 @@ def main():
                             cat = "fnos_storage"
                         sev = "critical" if cat == "fnos_storage" else ("security" if cat == "fnos_login" else "warning")
                         handle_fnos_match(cat, sev, f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件", is_drill=True)
+                    elif kind == "zram_set_swappiness":
+                        ok, msg = apply_zram_swappiness(act.get("swappiness", 100))
+                        zram_last_ok, zram_last_msg = ok, msg
+                        cached_zram = read_zram_status()
+                        log(f"zram 操作: {msg}")
+                    elif kind == "zram_apply":
+                        ok, msg = apply_zram_config(
+                            act.get("enabled", True),
+                            act.get("size_mb", 1024),
+                            act.get("algo", "lz4"),
+                            act.get("swappiness", 100),
+                        )
+                        zram_last_ok, zram_last_msg = ok, msg
+                        cached_zram = read_zram_status()
+                        log(f"zram 操作: {msg}")
                     elif kind == "poweroff_now":
                         arm_next = bool(act.get("arm_next", True))
                         if arm_next and cfg["power_schedule"]["enabled"]:
@@ -2547,7 +3041,7 @@ def main():
         nonlocal overheat_active, overheat_streak, raid_degraded, prev_raid_degraded
         nonlocal last_countdown_beep_date, last_hdd_t, last_cpu_t, last_cpu_avg
         nonlocal cached_voltages, cached_rapl, cached_cpu_mhz, cached_rtc
-        nonlocal last_overheat_beep_ts, last_slow_poll, cached_wol, cached_fnos_sleep, cached_xunlei
+        nonlocal last_overheat_beep_ts, last_slow_poll, cached_wol, cached_fnos_sleep, cached_xunlei, cached_zram
         nonlocal prev_hdd_rw, last_hdd_io_ts, last_poweroff_date
 
         cpu_t = read_cpu_temp_c()
@@ -2578,6 +3072,7 @@ def main():
             cached_wol = read_wol_status()
             cached_fnos_sleep = read_fnos_disk_sleep_config()
             cached_xunlei = is_xunlei_running()
+            cached_zram = read_zram_status()
             last_slow_poll = now
 
         fan_cfg = cfg["fan"]

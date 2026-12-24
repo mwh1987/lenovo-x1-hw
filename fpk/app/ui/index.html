@@ -23,7 +23,7 @@
         <button class="tab" data-tab="alerts" role="tab">声光与告警</button>
         <button class="tab" data-tab="fan" role="tab">风扇温控</button>
         <button class="tab" data-tab="power" role="tab">电源与唤醒</button>
-        <button class="tab" data-tab="system" role="tab">按键与系统</button>
+        <button class="tab" data-tab="system" role="tab">内存与系统</button>
       </nav>
       <div class="topbar-actions">
         <span class="status-pill pill-muted" id="exec-pill">
@@ -367,7 +367,7 @@
               <tbody>
                 <tr>
                   <td><span class="src-tag src-hw">硬件</span></td>
-                  <td><strong>散热与传感器异常</strong><div class="field-desc">风扇停转 / 传感器失效 / 持续高温（阈值在「按键与系统」）</div></td>
+                  <td><strong>散热与传感器异常</strong><div class="field-desc">风扇停转 / 传感器失效 / 持续高温（阈值在下方卡片）</div></td>
                   <td>STATUS 橙快闪（自动恢复）</td>
                   <td>报警三连（120s 冷却）</td>
                   <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-overheat"><span>蜂鸣</span></label></td>
@@ -496,6 +496,43 @@
           <ul class="event-list" id="jw-recent-list" style="max-height:132px;">
             <li class="event-empty">暂无匹配的日志或飞牛事件告警</li>
           </ul>
+        </div>
+
+        <!-- Physical Buttons & Overheat Thresholds (Consolidated into Sound/Light/Alerts) -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>物理按键与告警阈值</h2>
+              <p class="muted">电源键短按切灯（含 GeminiLake 防抖），Reset 长按仅对有线口安全恢复 DHCP</p>
+            </div>
+            <span class="muted" id="btn-hw-info">设备检测中...</span>
+          </div>
+          <div class="zram-btn-grid">
+            <label class="field">
+              <span class="field-title">电源键短按上限 (秒，0.3–2.0)</span>
+              <input type="number" class="input" id="btn-pwr-short" min="0.3" max="2.0" step="0.1">
+            </label>
+            <label class="field">
+              <span class="field-title">电源键防抖间隔 (秒，0.5–5.0)</span>
+              <input type="number" class="input" id="btn-pwr-debounce" min="0.5" max="5.0" step="0.1">
+            </label>
+            <label class="field">
+              <span class="field-title">电源键长按阈值 (秒，1.8–3.5)</span>
+              <input type="number" class="input" id="btn-pwr-long" min="1.8" max="3.5" step="0.1">
+            </label>
+            <label class="field">
+              <span class="field-title">Reset 键长按阈值 (秒，2–15)</span>
+              <input type="number" class="input" id="btn-rst-long" min="2" max="15" step="0.5">
+            </label>
+            <label class="field">
+              <span class="field-title">CPU 高温告警阈值 (°C，60–98)</span>
+              <input type="number" class="input" id="bz-cpu-c" min="60" max="98" step="1">
+            </label>
+            <label class="field">
+              <span class="field-title">HDD 高温告警阈值 (°C，40–70)</span>
+              <input type="number" class="input" id="bz-hdd-c" min="40" max="70" step="1">
+            </label>
+          </div>
         </div>
 
         <!-- Default-Collapsed Diagnostics & Self-Test Tools -->
@@ -849,55 +886,115 @@
         </div>
       </section>
 
-      <!-- TAB 5: BUTTONS & SYSTEM (STREAMLINED) -->
+      <!-- TAB 5: MEMORY (ZRAM) & SYSTEM -->
       <section class="tab-panel" id="tab-system">
-        <div class="two-col">
-          <div class="card">
-            <div class="card-head">
-              <h2>物理按键与告警阈值</h2>
-              <span class="muted" id="btn-hw-info">设备检测中...</span>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>内存与 zram 压缩管理</h2>
+              <p class="muted">每 30 秒零唤醒只读采样；支持免 swapoff 实时调节 swappiness 及带防 OOM 门禁的 zram0 参数管理</p>
             </div>
-            <div class="form-grid">
-              <div class="form-row-2">
-                <label class="field">
-                  <span class="field-title">电源键短按上限 (秒，0.3–2.0)</span>
-                  <input type="number" class="input" id="btn-pwr-short" min="0.3" max="2.0" step="0.1">
-                </label>
-                <label class="field">
-                  <span class="field-title">电源键防抖间隔 (秒，0.5–5.0)</span>
-                  <input type="number" class="input" id="btn-pwr-debounce" min="0.5" max="5.0" step="0.1">
-                </label>
-              </div>
-              <div class="form-row-2">
-                <label class="field">
-                  <span class="field-title">电源键长按阈值 (秒，1.8–3.5)</span>
-                  <input type="number" class="input" id="btn-pwr-long" min="1.8" max="3.5" step="0.1">
-                </label>
-                <label class="field">
-                  <span class="field-title">Reset 键长按阈值 (秒，2–15)</span>
-                  <input type="number" class="input" id="btn-rst-long" min="2" max="15" step="0.5">
-                </label>
+            <span class="status-pill pill-muted" id="zram-state-pill">采集准备中</span>
+          </div>
+
+          <div class="zram-kpi-grid">
+            <div class="zram-kpi">
+              <div class="kpi-label">物理可用内存</div>
+              <div class="zram-kpi-val" id="zram-mem-avail">—</div>
+              <div class="kpi-foot" id="zram-mem-sub">总计 —</div>
+            </div>
+            <div class="zram-kpi">
+              <div class="kpi-label">zram0 压缩比</div>
+              <div class="zram-kpi-val" id="zram-ratio">—</div>
+              <div class="kpi-foot" id="zram-ratio-sub">原始 / 实占</div>
+            </div>
+            <div class="zram-kpi">
+              <div class="kpi-label">净节省内存</div>
+              <div class="zram-kpi-val" id="zram-saved">—</div>
+              <div class="kpi-foot" id="zram-saved-sub">same_pages —</div>
+            </div>
+            <div class="zram-kpi">
+              <div class="kpi-label">SSD /swapfile 占用</div>
+              <div class="zram-kpi-val" id="zram-disk-swap">—</div>
+              <div class="kpi-foot" id="zram-disk-swap-sub">0 B 表示完全未落盘</div>
+            </div>
+          </div>
+
+          <div class="zram-swaps-box">
+            <div class="zram-bars" id="zram-swap-bars">
+              <div class="muted">等待 /proc/swaps 采样...</div>
+            </div>
+            <div class="zram-chips" id="zram-chips"></div>
+          </div>
+
+          <div class="zram-ctl-panel">
+            <div class="zram-ctl-grid">
+              <label class="switch-row compact">
+                <div>
+                  <div class="field-title">启用 zram0</div>
+                  <div class="field-desc">开机自启服务</div>
+                </div>
+                <input type="checkbox" class="switch" id="zram-enabled">
+              </label>
+
+              <div class="field">
+                <div class="field-head">
+                  <span class="field-title">容量 (MiB, 256–4096)</span>
+                  <div class="zram-quick-sizes">
+                    <button type="button" class="btn btn-xs btn-ghost" data-zram-size="512">512M</button>
+                    <button type="button" class="btn btn-xs btn-ghost" data-zram-size="1024">1G</button>
+                    <button type="button" class="btn btn-xs btn-ghost" data-zram-size="1536">1.5G</button>
+                    <button type="button" class="btn btn-xs btn-ghost" data-zram-size="2048">2G</button>
+                  </div>
+                </div>
+                <input type="number" class="input" id="zram-size-mb" min="256" max="4096" step="64">
               </div>
 
-              <div class="section-divider"></div>
+              <label class="field">
+                <span class="field-title">压缩算法（内核可用）</span>
+                <select class="input" id="zram-algo">
+                  <option value="lz4">lz4</option>
+                </select>
+              </label>
 
-              <div class="form-row-2">
-                <label class="field">
-                  <span class="field-title">CPU 高温告警阈值 (°C，60–98)</span>
-                  <input type="number" class="input" id="bz-cpu-c" min="60" max="98" step="1">
-                </label>
-                <label class="field">
-                  <span class="field-title">HDD 高温告警阈值 (°C，40–70)</span>
-                  <input type="number" class="input" id="bz-hdd-c" min="40" max="70" step="1">
-                </label>
-              </div>
+              <label class="field">
+                <span class="field-title">swappiness (0–200)</span>
+                <input type="number" class="input" id="zram-swappiness" min="0" max="200" step="5">
+              </label>
+            </div>
 
-              <div class="note-box">
-                <strong>说明：</strong>所有灯光、蜂鸣、夜间静音、日志监听与自检工具均已整合至 <strong>「声光与告警」</strong> 栏。GeminiLake 电源键建议保留 <code>1.8s</code> 防抖；Reset 键长按仅对已插网线的有线口用 <code>nmcli</code> 安全恢复 DHCP，不碰 Docker 与防火墙。
+            <div class="zram-ctl-foot">
+              <div class="zram-msg muted" id="zram-msg">安全门禁：重建或停用 zram0 前强制要求物理可用内存 &gt; 已用 + 128 MiB</div>
+              <div class="quick-actions">
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-zram-swappiness">仅应用 swappiness</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-zram-apply">应用 zram 设置</button>
               </div>
             </div>
           </div>
 
+          <details class="adv-details zram-procs-details">
+            <summary id="zram-procs-summary">进程 Swap 占用排行（Top 10）</summary>
+            <div class="adv-body">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>PID</th>
+                      <th>进程名</th>
+                      <th>VmSwap</th>
+                      <th style="width:42%;">占比</th>
+                    </tr>
+                  </thead>
+                  <tbody id="zram-top-tbody">
+                    <tr><td colspan="4" class="muted">等待采样...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="two-col">
           <div class="card">
             <div class="card-head">
               <h2>系统与运行环境</h2>
@@ -905,7 +1002,7 @@
             </div>
             <div class="sys-badges" id="sys-env-badges"></div>
             <div class="note-box sys-note">
-              已接入飞牛<strong>统一网关 Unix Socket</strong>（零 TCP 端口），Web 服务以 <code>nobody</code> + <code>NoNewPrivs</code> 运行。应用中心「停用」仅关闭 Web 界面，后台温控与灯控继续守护硬件；「卸载」时自动清理服务并恢复风扇默认转速。
+              已接入飞牛<strong>统一网关 Unix Socket</strong>（零 TCP 端口），Web 服务以 <code>nobody</code> + <code>NoNewPrivs</code> 运行。应用中心「停用」仅关闭 Web 界面，后台温控与灯控继续守护硬件；「卸载」时自动清理服务并恢复风扇默认转速（不会停用或删除你的 <code>lenovo-x1-zram.service</code>）。
             </div>
             <div class="hw-meta-grid" id="hw-meta-grid"></div>
 
@@ -936,22 +1033,25 @@
               </div>
             </details>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>配置备份、导入与恢复</h2>
-              <p class="muted">配置保存后执行器约 2 秒内自动热加载，无需重启服务</p>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>配置备份、导入与恢复</h2>
+                <p class="muted">配置保存后执行器约 2 秒内自动热加载，无需重启服务</p>
+              </div>
             </div>
-          </div>
-          <div class="backup-actions">
-            <button class="btn btn-secondary" id="btn-export-cfg">导出配置 JSON</button>
-            <label class="btn btn-secondary file-btn">
-              导入配置 JSON
-              <input type="file" id="file-import-cfg" accept="application/json,.json" hidden>
-            </label>
-            <button class="btn btn-danger-outline" id="btn-reset-defaults">恢复默认配置</button>
+            <div class="backup-actions">
+              <button class="btn btn-secondary" id="btn-export-cfg">导出配置 JSON</button>
+              <label class="btn btn-secondary file-btn">
+                导入配置 JSON
+                <input type="file" id="file-import-cfg" accept="application/json,.json" hidden>
+              </label>
+              <button class="btn btn-danger-outline" id="btn-reset-defaults">恢复默认配置</button>
+            </div>
+            <div class="note-box" style="margin-top:12px;">
+              <strong>说明：</strong>导出的 <code>config.json</code> 包含灯光、蜂鸣、按键、日志告警、风扇曲线与定时开关机设置；<code>zram</code> 配置独立保存在系统 <code>lenovo-x1-zram.service</code> 与 <code>/etc/sysctl.d/99-zram.conf</code> 中，升级或卸载插件均不会丢失。
+            </div>
           </div>
         </div>
       </section>

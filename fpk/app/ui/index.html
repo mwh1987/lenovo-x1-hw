@@ -20,7 +20,7 @@
     <header class="topbar">
       <nav class="tabs" role="tablist" aria-label="功能导航">
         <button class="tab active" data-tab="overview" role="tab">总览</button>
-        <button class="tab" data-tab="leds" role="tab">灯光与休眠</button>
+        <button class="tab" data-tab="alerts" role="tab">声光与告警</button>
         <button class="tab" data-tab="fan" role="tab">风扇温控</button>
         <button class="tab" data-tab="power" role="tab">电源与唤醒</button>
         <button class="tab" data-tab="system" role="tab">按键与系统</button>
@@ -45,10 +45,21 @@
       <button class="btn btn-sm btn-outline" id="banner-action">查看详情</button>
     </div>
 
+    <!-- Unified Active / Latched Alert Banner -->
+    <div id="active-alert-banner" class="banner banner-danger hidden">
+      <div class="banner-content">
+        <strong id="active-alert-title"></strong>
+        <span id="active-alert-desc"></span>
+      </div>
+      <div class="quick-actions">
+        <button class="btn btn-sm btn-ghost" id="btn-alert-goto">查看规则</button>
+        <button class="btn btn-sm btn-outline" id="btn-alert-clear-top">确认并清除</button>
+      </div>
+    </div>
+
     <main class="content">
       <!-- TAB 1: OVERVIEW -->
       <section class="tab-panel active" id="tab-overview">
-        <!-- Front Facade + 5-Bay Interactive Drawer -->
         <div class="card panel-card">
           <div class="card-head">
             <div>
@@ -61,12 +72,10 @@
               <button class="btn btn-sm btn-secondary" id="act-fan-boost">风扇全速 30s</button>
               <button class="btn btn-sm btn-warning hidden" id="act-stop-locate">停止定位</button>
               <button class="btn btn-sm btn-warning hidden" id="act-stop-ledtest">停止自检</button>
-              <button class="btn btn-sm btn-warning hidden" id="act-clear-jwalert">清除日志告警</button>
             </div>
           </div>
 
           <div class="x1-facade">
-            <!-- Left Control Strip -->
             <div class="x1-side-ctrl">
               <button class="x1-pwr-btn" id="chassis-pwr" title="点击切换前面板指示灯">
                 <span class="x1-pwr-led"></span>
@@ -85,26 +94,20 @@
                 </div>
               </div>
             </div>
-
-            <!-- Right 5-Bay Caddy Matrix -->
-            <div class="x1-bays" id="x1-bays">
-              <!-- Populated dynamically by app.js -->
-            </div>
+            <div class="x1-bays" id="x1-bays"></div>
           </div>
 
-          <!-- Expandable Single-Row Disk Detail Drawer -->
           <div class="bay-drawer hidden" id="bay-drawer"></div>
 
           <div class="x1-legend">
             <span><i class="swatch white"></i>常亮正常</span>
             <span><i class="swatch breath"></i>全盘休眠呼吸</span>
             <span><i class="swatch pulse"></i>单盘休眠心跳</span>
-            <span><i class="swatch orange"></i>定位 / 异常</span>
+            <span><i class="swatch orange"></i>定位 / 告警</span>
             <span><i class="swatch blue"></i>网络断开 / 重置</span>
           </div>
         </div>
 
-        <!-- KPI Metrics -->
         <div class="kpi-grid">
           <div class="card kpi">
             <div class="kpi-label">CPU 温度</div>
@@ -129,12 +132,11 @@
           </div>
         </div>
 
-        <!-- Voltage Ruler Gauges + RAPL Power Bars + Standby Hint -->
         <div class="two-col">
           <div class="card">
             <div class="card-head tight">
               <h2>主板电压标尺（IT8613E）</h2>
-              <span class="muted" id="volt-note">VBAT &lt; 2.70V 提醒更换纽扣电池</span>
+              <span class="muted">VBAT &lt; 2.70V 提醒更换纽扣电池</span>
             </div>
             <div class="gauge-list" id="voltage-gauges">
               <div class="muted">等待电压采样...</div>
@@ -155,7 +157,6 @@
           </div>
         </div>
 
-        <!-- Trend Chart + Events -->
         <div class="split-grid">
           <div class="card">
             <div class="card-head">
@@ -186,19 +187,19 @@
         </div>
       </section>
 
-      <!-- TAB 2: LEDS & STANDBY -->
-      <section class="tab-panel" id="tab-leds">
+      <!-- TAB 2: UNIFIED SOUND, LIGHT & ALERTS -->
+      <section class="tab-panel" id="tab-alerts">
         <div class="two-col">
           <div class="card">
             <div class="card-head">
-              <h2>夜间定时熄灯</h2>
+              <h2>夜间静默总控</h2>
               <span class="status-pill pill-muted" id="night-state-pill">—</span>
             </div>
             <div class="form-grid">
               <label class="switch-row">
                 <div>
                   <div class="field-title">启用夜间定时熄灯</div>
-                  <div class="field-desc">到达时段自动关闭前面板白灯，避免卧室光污染</div>
+                  <div class="field-desc">到达时段自动关闭前面板白灯，避免光污染</div>
                 </div>
                 <input type="checkbox" class="switch" id="nm-enabled">
               </label>
@@ -216,17 +217,34 @@
 
               <label class="switch-row">
                 <div>
-                  <div class="field-title">熄灯时段保留异常告警灯</div>
-                  <div class="field-desc">断网（LAN 蓝闪）或掉盘/降级（DISK 橙闪）仍会亮起提醒</div>
+                  <div class="field-title">熄灯时段保留严重告警灯</div>
+                  <div class="field-desc">断网、掉盘、散热异常、锁存严重告警仍亮灯提醒</div>
                 </div>
                 <input type="checkbox" class="switch" id="nm-keep-alerts">
               </label>
+
+              <div class="form-row-2">
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">夜间静音禁声</div>
+                    <div class="field-desc">同步熄灯时段静音</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-quiet-night">
+                </label>
+                <label class="switch-row compact">
+                  <div>
+                    <div class="field-title">严重告警突破静音</div>
+                    <div class="field-desc">致命故障仍蜂鸣</div>
+                  </div>
+                  <input type="checkbox" class="switch" id="bz-crit-night">
+                </label>
+              </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h2>硬盘休眠指示与心跳节奏</h2>
+              <h2>硬盘休眠灯效与心跳节奏</h2>
               <span class="muted">零唤醒读取（hdparm -C）</span>
             </div>
             <div class="form-grid">
@@ -241,35 +259,46 @@
               <label class="switch-row">
                 <div>
                   <div class="field-title">全盘休眠时 STATUS 硬件呼吸</div>
-                  <div class="field-desc">所有机械盘均进入休眠时，启用 IT8613E 原生硬件呼吸</div>
+                  <div class="field-desc">所有机械盘均休眠时启用 IT8613E 原生硬件呼吸</div>
                 </div>
                 <input type="checkbox" class="switch" id="sb-all-breath">
               </label>
 
-              <label class="field">
-                <span class="field-title">休眠轮询间隔（秒，5–120）</span>
-                <input type="number" class="input" id="sb-poll" min="5" max="120" step="1">
-              </label>
-
-              <div class="field">
-                <div class="field-head">
-                  <span class="field-title">心跳总周期（秒，0.5–10）</span>
-                  <span class="mono" id="sb-period-val">2.5s</span>
-                </div>
-                <div class="range-pair">
-                  <input type="range" id="sb-period-range" min="0.5" max="10" step="0.1">
-                  <input type="number" class="input input-sm" id="sb-period" min="0.5" max="10" step="0.1">
+              <div class="form-row-2">
+                <label class="field">
+                  <span class="field-title">休眠轮询（秒，5–120）</span>
+                  <input type="number" class="input" id="sb-poll" min="5" max="120" step="1">
+                </label>
+                <div class="field">
+                  <span class="field-title">快捷节奏</span>
+                  <div class="preset-row" style="margin-top:2px;">
+                    <button type="button" class="btn btn-xs btn-secondary" data-hb="2.5,2.0">2.0/2.5s</button>
+                    <button type="button" class="btn btn-xs btn-secondary" data-hb="1.0,0.5">0.5/1s</button>
+                    <button type="button" class="btn btn-xs btn-secondary" data-hb="1.0,0.2">0.2/1s</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="field">
-                <div class="field-head">
-                  <span class="field-title">每周期亮灯时长（秒，0.1 ~ 周期-0.1）</span>
-                  <span class="mono" id="sb-on-val">2.0s</span>
+              <div class="form-row-2">
+                <div class="field">
+                  <div class="field-head">
+                    <span class="field-title">周期（秒）</span>
+                    <span class="mono" id="sb-period-val">2.5s</span>
+                  </div>
+                  <div class="range-pair">
+                    <input type="range" id="sb-period-range" min="0.5" max="10" step="0.1">
+                    <input type="number" class="input input-sm" id="sb-period" min="0.5" max="10" step="0.1">
+                  </div>
                 </div>
-                <div class="range-pair">
-                  <input type="range" id="sb-on-range" min="0.1" max="9.9" step="0.1">
-                  <input type="number" class="input input-sm" id="sb-on" min="0.1" max="9.9" step="0.1">
+                <div class="field">
+                  <div class="field-head">
+                    <span class="field-title">亮灯（秒）</span>
+                    <span class="mono" id="sb-on-val">2.0s</span>
+                  </div>
+                  <div class="range-pair">
+                    <input type="range" id="sb-on-range" min="0.1" max="9.9" step="0.1">
+                    <input type="number" class="input input-sm" id="sb-on" min="0.1" max="9.9" step="0.1">
+                  </div>
                 </div>
               </div>
 
@@ -278,201 +307,290 @@
                   <span class="led-bulb white small" id="hb-preview-led"></span>
                   <span class="muted" id="hb-preview-text">亮 2.0s / 灭 0.5s（周期 2.5s）</span>
                 </div>
-                <div class="hb-bar">
-                  <div class="hb-bar-on" id="hb-bar-on"></div>
-                </div>
-              </div>
-
-              <div class="preset-row">
-                <span class="muted">快捷节奏：</span>
-                <button class="btn btn-xs btn-secondary" data-hb="2.5,2.0">默认柔和 (2.0/2.5s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.5">均等闪烁 (0.5/1.0s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="1.0,0.2">轻心跳闪 (0.2/1.0s)</button>
-                <button class="btn btn-xs btn-secondary" data-hb="3.0,2.5">慢呼吸感 (2.5/3.0s)</button>
+                <div class="hb-bar"><div class="hb-bar-on" id="hb-bar-on"></div></div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- STATUS Alert LED Linkage -->
+        <!-- Unified Alert Strategy & Rule Matrix -->
         <div class="card">
-          <div class="card-head tight">
+          <div class="card-head">
             <div>
-              <h2>STATUS 状态灯告警联动</h2>
-              <p class="muted">将内存/EC/RAID 已有状态映射为 STATUS 双色灯（白橙互斥防混光，零额外磁盘 IO）</p>
+              <h2>统一声光告警总线与规则矩阵</h2>
+              <p class="muted">3 路采集（硬件状态机 · 只读 journald · 只读飞牛事件日志）汇入统一策略；一次性异常默认「锁存直到手动清除」</p>
+            </div>
+            <div class="quick-actions">
+              <span class="status-pill pill-muted" id="jw-state-pill">journald 待启动</span>
+              <span class="status-pill pill-muted" id="fn-state-pill">飞牛日志 待启动</span>
+              <button class="btn btn-xs btn-warning hidden" id="btn-jw-clear">确认并清除告警</button>
             </div>
           </div>
-          <div class="alert-switches">
+
+          <div class="alert-strategy-bar">
+            <label class="field">
+              <span class="field-title">日志告警保持策略（无人值守推荐锁存）</span>
+              <select class="input" id="al-hold-mode">
+                <option value="latch">锁存直到手动确认清除（推荐）</option>
+                <option value="1h">1 小时后自动消除</option>
+                <option value="log_only">仅记录与网页横幅（不占物理灯）</option>
+              </select>
+            </label>
             <label class="switch-row compact">
               <div>
-                <div class="field-title">严重告警橙灯闪烁</div>
-                <div class="field-desc">散热异常橙快闪；RAID 降级橙慢闪</div>
+                <div class="field-title">严重告警点亮 STATUS 橙灯</div>
+                <div class="field-desc">总开关；白橙互斥防混光</div>
               </div>
               <input type="checkbox" class="switch" id="al-enabled">
             </label>
             <label class="switch-row compact">
               <div>
-                <div class="field-title">关机前 2 分钟白灯闪烁</div>
-                <div class="field-desc">定时关机倒计时提醒（防误拔电）</div>
+                <div class="field-title">安全事件占用 LAN 蓝灯</div>
+                <div class="field-desc">默认关，避免扫描永久占灯</div>
               </div>
-              <input type="checkbox" class="switch" id="al-countdown">
+              <input type="checkbox" class="switch" id="al-sec-lan">
             </label>
-            <label class="switch-row compact">
+          </div>
+
+          <div class="table-wrap matrix-wrap">
+            <table class="data-table rule-table">
+              <thead>
+                <tr>
+                  <th>来源</th>
+                  <th>事件</th>
+                  <th>灯效行为</th>
+                  <th>提示音</th>
+                  <th>开关</th>
+                  <th class="text-right">演练 / 试响</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="src-tag src-hw">硬件</span></td>
+                  <td><strong>散热与传感器异常</strong><div class="field-desc">风扇停转 / 传感器失效 / 持续高温（阈值在「按键与系统」）</div></td>
+                  <td>STATUS 橙快闪（自动恢复）</td>
+                  <td>报警三连（120s 冷却）</td>
+                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-overheat"><span>蜂鸣</span></label></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-beep="alarm">试响</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-hw">硬件</span></td>
+                  <td><strong>RAID 阵列降级</strong><div class="field-desc"><code>/proc/mdstat</code> 轮询为主，重启不丢状态</div></td>
+                  <td>STATUS / DISK 橙慢闪（自动恢复）</td>
+                  <td>双滴（边沿一次）</td>
+                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-raid"><span>蜂鸣</span></label></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-beep="raid">试响</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-jd">journald</span></td>
+                  <td><strong>存储 I/O 与 ATA 异常</strong><div class="field-desc">I/O error / EXT4 / BTRFS / ATA / MD 故障</div></td>
+                  <td>STATUS 橙快闪（按保持策略）</td>
+                  <td>报警三连</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="jw-storage"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="storage_io">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-jd">journald</span></td>
+                  <td><strong>OOM / MCE 硬件错误</strong><div class="field-desc">内存耗尽杀进程、CPU/内存硬件错误</div></td>
+                  <td>STATUS 橙快闪（按保持策略）</td>
+                  <td>报警三连</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="jw-oom"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="oom_mce">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-jd">journald</span></td>
+                  <td><strong>关键核心服务失败</strong><div class="field-desc">Docker / SMB / NFS 等（跳过无硬件误报）</div></td>
+                  <td>STATUS 橙慢闪（按保持策略）</td>
+                  <td>双滴</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="jw-svc"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="service_fail">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-jd">journald</span></td>
+                  <td><strong>SSH 爆破尝试</strong><div class="field-desc">120s 内多次 <code>Failed password / Invalid user</code></div></td>
+                  <td>网页横幅（可选 LAN 蓝闪）</td>
+                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-ssh-beep"><span>蜂鸣</span></label></td>
+                  <td><input type="checkbox" class="switch switch-sm" id="jw-ssh"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="ssh_bruteforce">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>飞牛存储告警</strong><div class="field-desc"><code>DiskWarning</code> / <code>StorageBroken</code> / <code>DISK_IO_ERR</code></div></td>
+                  <td>STATUS 橙闪（按保持策略）</td>
+                  <td>报警三连 / 双滴</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-storage"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_storage">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>飞牛应用崩溃与异常</strong><div class="field-desc"><code>APP_CRASH</code> 及应用中心错误</div></td>
+                  <td>STATUS 橙慢闪（按保持策略）</td>
+                  <td>双滴</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-app"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_app">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>飞牛 Web 登录失败</strong><div class="field-desc"><code>LoginFail</code>（120s 滑窗阈值）</div></td>
+                  <td>网页横幅（可选 LAN 蓝闪）</td>
+                  <td>静音</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-login"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_login">演练</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>飞牛 CPU 占用告警</strong><div class="field-desc"><code>CPU_USAGE_ALARM</code>（默认关防转码误报）</div></td>
+                  <td>STATUS 橙慢闪（按保持策略）</td>
+                  <td>双滴</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-cpu"></td>
+                  <td class="text-right"><span class="muted">—</span></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-hw">硬件</span></td>
+                  <td><strong>定时关机倒计时</strong><div class="field-desc">关机前 2 分钟白灯闪 / 前 10s 轻双低音（默认关）</div></td>
+                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="al-countdown"><span>白闪</span></label></td>
+                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-poweroff"><span>低音</span></label></td>
+                  <td><span class="muted">—</span></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-beep="countdown">试响</button></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-hw">硬件</span></td>
+                  <td><strong>CMOS 电池偏低</strong><div class="field-desc"><code>VBAT &lt; 2.70V</code>（仅日间提醒，夜间自动隐藏）</div></td>
+                  <td>STATUS 橙常亮</td>
+                  <td>静音</td>
+                  <td><input type="checkbox" class="switch switch-sm" id="al-vbat"></td>
+                  <td class="text-right"><span class="muted">—</span></td>
+                </tr>
+                <tr>
+                  <td><span class="src-tag src-hw">交互</span></td>
+                  <td><strong>Reset 成败 / 寻盘定位 / 启动音</strong><div class="field-desc">人在场操作即时反馈，盲操可分辨成败</div></td>
+                  <td>即时闪烁</td>
+                  <td colspan="2">
+                    <div class="inline-switches">
+                      <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-reset"><span>Reset</span></label>
+                      <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-locate"><span>定位</span></label>
+                      <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="bz-startup"><span>启动</span></label>
+                    </div>
+                  </td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-beep="ok">成功音</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="source-params-bar">
+            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-enabled"><span>启用 journald 监听</span></label>
+            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-beep"><span>journald 蜂鸣</span></label>
+            <label class="mini-field"><span>SSH 阈值</span><input type="number" class="input input-xs" id="jw-ssh-thr" min="2" max="30" step="1"></label>
+            <span class="drawer-sep">|</span>
+            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="fn-enabled"><span>启用飞牛日志只读监听</span></label>
+            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="fn-beep"><span>飞牛日志蜂鸣</span></label>
+            <label class="mini-field"><span>Web 登录阈值</span><input type="number" class="input input-xs" id="fn-login-thr" min="2" max="30" step="1"></label>
+            <label class="mini-field"><span>轮询(秒)</span><input type="number" class="input input-xs" id="fn-poll" min="10" max="120" step="5"></label>
+          </div>
+
+          <div class="recent-alerts-head">
+            <span class="field-title">最近统一告警记录（journald + 飞牛事件日志）</span>
+            <span class="muted" id="jw-summary-meta">累计捕获 0 条</span>
+          </div>
+          <ul class="event-list" id="jw-recent-list" style="max-height:132px;">
+            <li class="event-empty">暂无匹配的日志或飞牛事件告警</li>
+          </ul>
+        </div>
+
+        <!-- Default-Collapsed Diagnostics & Self-Test Tools -->
+        <details class="adv-details diag-details">
+          <summary>诊断与试测工具（单灯 3/5/10s 自检矩阵 · 蜂鸣器 7 音效与自定义频率滑块）</summary>
+          <div class="adv-body">
+            <div class="two-col">
               <div>
-                <div class="field-title">VBAT 偏低日间橙灯常亮</div>
-                <div class="field-desc">&lt; 2.70V 提醒换电池（夜间自动隐藏）</div>
+                <div class="card-head tight">
+                  <h2>指示灯自检矩阵（即时生效）</h2>
+                  <div class="quick-actions">
+                    <div class="seg-group" id="led-test-dur" role="group">
+                      <button type="button" class="seg-btn" data-dur="3">3s</button>
+                      <button type="button" class="seg-btn active" data-dur="5">5s</button>
+                      <button type="button" class="seg-btn" data-dur="10">10s</button>
+                    </div>
+                    <button class="btn btn-xs btn-warning hidden" id="btn-ledtest-stop">停止</button>
+                  </div>
+                </div>
+                <div class="test-matrix">
+                  <div class="test-row">
+                    <span class="test-group-label">整机与网络</span>
+                    <div class="test-btns">
+                      <button class="btn btn-xs btn-secondary" data-ledtest="status_white">STATUS 白</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="status_breath">呼吸</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="status_blink">闪烁</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="status_orange">橙灯</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="lan_white">LAN 白</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="lan_blue">LAN 蓝</button>
+                    </div>
+                  </div>
+                  <div class="test-row">
+                    <span class="test-group-label">盘位白灯（已插盘）</span>
+                    <div class="test-btns">
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk1_white">D1</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk2_white">D2</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk3_white">D3</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk4_white">D4</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk5_white">D5</button>
+                    </div>
+                  </div>
+                  <div class="test-row">
+                    <span class="test-group-label">盘位橙灯（空槽可测）</span>
+                    <div class="test-btns">
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk1_orange">D1</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk2_orange">D2</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk3_orange">D3</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk4_orange">D4</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="disk5_orange">D5</button>
+                    </div>
+                  </div>
+                  <div class="test-row">
+                    <span class="test-group-label">全局联动</span>
+                    <div class="test-btns">
+                      <button class="btn btn-xs btn-secondary" data-ledtest="all_white">全亮白灯</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="all_orange">全亮告警色</button>
+                      <button class="btn btn-xs btn-secondary" data-ledtest="all_off">全部熄灭</button>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <input type="checkbox" class="switch" id="al-vbat">
-            </label>
-          </div>
-        </div>
 
-        <!-- Journald Read-Only Alert Linkage -->
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>系统日志声光联动（只读 journald）</h2>
-              <p class="muted">直接订阅 Linux systemd journald，不碰飞牛私有数据库、零额外磁盘 IO；已过滤 nut-server / trim_miniscreen 等无硬件误报</p>
-            </div>
-            <div class="quick-actions">
-              <span class="status-pill pill-muted" id="jw-state-pill">待启动</span>
-              <button class="btn btn-xs btn-warning hidden" id="btn-jw-clear">清除告警</button>
-            </div>
-          </div>
-          <div class="form-grid">
-            <div class="alert-switches">
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">启用 journald 监听</div>
-                  <div class="field-desc">实时捕获内核与关键服务错误</div>
+              <div>
+                <div class="card-head tight">
+                  <h2>蜂鸣器音效试响（PC Speaker）</h2>
+                  <span class="muted">即时试响，无需保存</span>
                 </div>
-                <input type="checkbox" class="switch" id="jw-enabled">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">存储 I/O 与 ATA 异常</div>
-                  <div class="field-desc">EXT4 / BTRFS / MD / I/O 橙快闪</div>
+                <div class="beep-tester">
+                  <div class="preset-row">
+                    <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="ok">成功音</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="fail">失败音</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="raid">RAID</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="countdown">关机音</button>
+                    <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
+                  </div>
+                  <div class="field" style="margin-top:12px;">
+                    <div class="field-head">
+                      <span class="field-title">自定义频率试响（300–3000 Hz）</span>
+                      <span class="mono" id="bz-freq-val">1200 Hz</span>
+                    </div>
+                    <div class="range-pair">
+                      <input type="range" id="bz-freq-range" min="300" max="3000" step="50" value="1200">
+                      <button class="btn btn-xs btn-secondary" id="btn-beep-custom">试响</button>
+                    </div>
+                  </div>
                 </div>
-                <input type="checkbox" class="switch" id="jw-storage">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">OOM 与 MCE 硬件错误</div>
-                  <div class="field-desc">内存耗尽杀进程 / 硬件错误橙快闪</div>
+                <div class="note-box" style="margin-top:10px;">
+                  <strong>兼容说明：</strong>飞牛事件库通过只读短连接（<code>?mode=ro</code>）轮询 <code>id &gt; last_id</code>，启动时不回放历史旧账、绝不写库；若飞牛升级改动表结构将自动静默降级跳过。
                 </div>
-                <input type="checkbox" class="switch" id="jw-oom">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">关键核心服务失败</div>
-                  <div class="field-desc">Docker / SMB / NFS / 存储等橙慢闪</div>
-                </div>
-                <input type="checkbox" class="switch" id="jw-svc">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">SSH 爆破尝试检测</div>
-                  <div class="field-desc">120s 内超阈值 LAN 蓝快闪</div>
-                </div>
-                <input type="checkbox" class="switch" id="jw-ssh">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">日志告警同步蜂鸣</div>
-                  <div class="field-desc">遵守夜间静音（SSH 默认静音）</div>
-                </div>
-                <input type="checkbox" class="switch" id="jw-beep">
-              </label>
-            </div>
-            <div class="jw-params">
-              <label class="field">
-                <span class="field-title">SSH 失败阈值（2–30 次/120s）</span>
-                <input type="number" class="input" id="jw-ssh-thr" min="2" max="30" step="1">
-              </label>
-              <label class="field">
-                <span class="field-title">告警灯保持时长（秒，15–600）</span>
-                <input type="number" class="input" id="jw-hold-sec" min="15" max="600" step="5">
-              </label>
-              <label class="switch-row compact">
-                <div>
-                  <div class="field-title">SSH 爆破也响蜂鸣</div>
-                  <div class="field-desc">默认关，防扫描器半夜吵醒</div>
-                </div>
-                <input type="checkbox" class="switch" id="jw-ssh-beep">
-              </label>
-            </div>
-            <div class="preset-row">
-              <span class="muted">演练测试（10s 自动恢复）：</span>
-              <button class="btn btn-xs btn-secondary" data-jwtest="storage_io">模拟存储 I/O</button>
-              <button class="btn btn-xs btn-secondary" data-jwtest="service_fail">模拟服务失败</button>
-              <button class="btn btn-xs btn-secondary" data-jwtest="ssh_bruteforce">模拟 SSH 爆破</button>
-              <span class="muted" id="jw-summary-meta" style="margin-left:auto;">累计捕获 0 条</span>
-            </div>
-            <ul class="event-list" id="jw-recent-list" style="max-height:130px;">
-              <li class="event-empty">暂无匹配的系统异常日志</li>
-            </ul>
-          </div>
-        </div>
-
-        <!-- Instant LED Self-Test Matrix -->
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>指示灯自检矩阵（即时生效，无需保存）</h2>
-              <p class="muted">用于排查前面板灯珠与背板走线；盘位白灯仅已插盘槽位可亮，橙灯空槽亦可测试</p>
-            </div>
-            <div class="quick-actions">
-              <div class="seg-group" id="led-test-dur" role="group" aria-label="自检时长">
-                <button type="button" class="seg-btn" data-dur="3">3 秒</button>
-                <button type="button" class="seg-btn active" data-dur="5">5 秒</button>
-                <button type="button" class="seg-btn" data-dur="10">10 秒</button>
-              </div>
-              <button class="btn btn-xs btn-warning hidden" id="btn-ledtest-stop">停止自检</button>
-            </div>
-          </div>
-
-          <div class="test-matrix">
-            <div class="test-row">
-              <span class="test-group-label">整机与网络</span>
-              <div class="test-btns">
-                <button class="btn btn-xs btn-secondary" data-ledtest="status_white">STATUS 白常亮</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="status_breath">STATUS 呼吸</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="status_blink">STATUS 闪烁</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="status_orange">STATUS 橙灯</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="lan_white">LAN 白灯</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="lan_blue">LAN 蓝灯</button>
-              </div>
-            </div>
-            <div class="test-row">
-              <span class="test-group-label">盘位白灯（已插盘）</span>
-              <div class="test-btns">
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk1_white">DISK1 白</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk2_white">DISK2 白</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk3_white">DISK3 白</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk4_white">DISK4 白</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk5_white">DISK5 白</button>
-              </div>
-            </div>
-            <div class="test-row">
-              <span class="test-group-label">盘位橙灯（空槽可测）</span>
-              <div class="test-btns">
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk1_orange">DISK1 橙</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk2_orange">DISK2 橙</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk3_orange">DISK3 橙</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk4_orange">DISK4 橙</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="disk5_orange">DISK5 橙</button>
-              </div>
-            </div>
-            <div class="test-row">
-              <span class="test-group-label">全局联动</span>
-              <div class="test-btns">
-                <button class="btn btn-xs btn-secondary" data-ledtest="all_white">全亮白灯</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="all_orange">全亮告警色</button>
-                <button class="btn btn-xs btn-secondary" data-ledtest="all_off">全部熄灭</button>
               </div>
             </div>
           </div>
-        </div>
+        </details>
       </section>
 
       <!-- TAB 3: FAN CONTROL -->
@@ -494,7 +612,6 @@
 
           <div class="fan-flags" id="fan-flags"></div>
 
-          <!-- Dual Spinning SVG Fans + Curve Preview Hero -->
           <div class="fan-hero">
             <div class="fan-rotors-panel">
               <div class="fan-rotors">
@@ -553,7 +670,6 @@
             </div>
           </div>
 
-          <!-- Compact Parameters (2 switches + 5 numeric fields, balanced grid) -->
           <div class="fan-switches">
             <label class="switch-row compact">
               <div>
@@ -593,7 +709,6 @@
             </label>
           </div>
 
-          <!-- Default-Collapsed Curve Node Tables -->
           <details class="adv-details curve-details">
             <summary>自定义温控曲线节点（HDD / CPU）</summary>
             <div class="adv-body">
@@ -725,21 +840,21 @@
               <tbody id="wol-tbody"></tbody>
             </table>
           </div>
-            <div class="note-box" style="margin-top:12px;">
-              <strong>BIOS 设置提示（如无法定时开机或远程唤醒，请检查）：</strong><br>
-              1. <strong>唤醒事件来源：</strong>将 BIOS 中的 <code>Wake Up Event By</code> 设为 <strong><code>[OS]</code></strong>（唤醒事件由操作系统定义，<code>wakealarm</code> 与网卡唤醒才能按本页生效；设为 <code>[BIOS]</code> 时系统写入可能无效）。<br>
-              2. <strong>远程唤醒（WOL）：</strong>确认 BIOS 已开启 <strong>WOL / Wake On LAN / PME</strong>，且上方网口同时显示 <code>Wake-on: g</code> 与 <code>enabled</code>（不要断电或插拔网线）。<br>
-              3. <strong>首次启用必测：</strong>先点击「测试 +120s 闹钟」确认变为「已挂闹钟」，再手动关机实测一次自动开机，确认通过后再长期启用定时计划。
-            </div>
+          <div class="note-box" style="margin-top:12px;">
+            <strong>BIOS 设置提示（如无法定时开机或远程唤醒，请检查）：</strong><br>
+            1. <strong>唤醒事件来源：</strong>将 BIOS 中的 <code>Wake Up Event By</code> 设为 <strong><code>[OS]</code></strong>（唤醒事件由操作系统定义，<code>wakealarm</code> 与网卡唤醒才能按本页生效；设为 <code>[BIOS]</code> 时系统写入可能无效）。<br>
+            2. <strong>远程唤醒（WOL）：</strong>确认 BIOS 已开启 <strong>WOL / Wake On LAN / PME</strong>，且上方网口同时显示 <code>Wake-on: g</code> 与 <code>enabled</code>（不要断电或插拔网线）。<br>
+            3. <strong>首次启用必测：</strong>先点击「测试 +120s 闹钟」确认变为「已挂闹钟」，再手动关机实测一次自动开机，确认通过后再长期启用定时计划。
+          </div>
         </div>
       </section>
 
-      <!-- TAB 5: BUTTONS & SYSTEM -->
+      <!-- TAB 5: BUTTONS & SYSTEM (STREAMLINED) -->
       <section class="tab-panel" id="tab-system">
         <div class="two-col">
           <div class="card">
             <div class="card-head">
-              <h2>物理按键与蜂鸣器</h2>
+              <h2>物理按键与告警阈值</h2>
               <span class="muted" id="btn-hw-info">设备检测中...</span>
             </div>
             <div class="form-grid">
@@ -766,103 +881,19 @@
 
               <div class="section-divider"></div>
 
-              <label class="switch-row">
-                <div>
-                  <div class="field-title">高温蜂鸣报警（PC Speaker）</div>
-                  <div class="field-desc">达到阈值时三连报警，两次告警间隔至少 120s</div>
-                </div>
-                <input type="checkbox" class="switch" id="bz-overheat">
-              </label>
               <div class="form-row-2">
                 <label class="field">
-                  <span class="field-title">CPU 报警阈值 (°C，60–98)</span>
+                  <span class="field-title">CPU 高温告警阈值 (°C，60–98)</span>
                   <input type="number" class="input" id="bz-cpu-c" min="60" max="98" step="1">
                 </label>
                 <label class="field">
-                  <span class="field-title">HDD 报警阈值 (°C，40–70)</span>
+                  <span class="field-title">HDD 高温告警阈值 (°C，40–70)</span>
                   <input type="number" class="input" id="bz-hdd-c" min="40" max="70" step="1">
                 </label>
               </div>
-              <label class="switch-row">
-                <div>
-                  <div class="field-title">夜间静音时段禁声</div>
-                  <div class="field-desc">跟随「夜间定时熄灯」时段静音非紧急提示音</div>
-                </div>
-                <input type="checkbox" class="switch" id="bz-quiet-night">
-              </label>
-              <label class="switch-row">
-                <div>
-                  <div class="field-title">严重散热告警突破夜间静音</div>
-                  <div class="field-desc">高温/风扇停转/传感器失效仍报警（默认关）</div>
-                </div>
-                <input type="checkbox" class="switch" id="bz-crit-night">
-              </label>
-              <div class="form-row-2">
-                <label class="switch-row compact">
-                  <div>
-                    <div class="field-title">RAID 降级提示音</div>
-                    <div class="field-desc">刚进入降级时响一次</div>
-                  </div>
-                  <input type="checkbox" class="switch" id="bz-raid">
-                </label>
-                <label class="switch-row compact">
-                  <div>
-                    <div class="field-title">Reset 成败提示音</div>
-                    <div class="field-desc">盲操确认 DHCP 重置</div>
-                  </div>
-                  <input type="checkbox" class="switch" id="bz-reset">
-                </label>
-              </div>
-              <div class="form-row-2">
-                <label class="switch-row compact">
-                  <div>
-                    <div class="field-title">寻盘定位确认滴</div>
-                    <div class="field-desc">启动定位时轻滴一声</div>
-                  </div>
-                  <input type="checkbox" class="switch" id="bz-locate">
-                </label>
-                <label class="switch-row compact">
-                  <div>
-                    <div class="field-title">关机前 10s 提示音</div>
-                    <div class="field-desc">轻柔双低音提醒</div>
-                  </div>
-                  <input type="checkbox" class="switch" id="bz-poweroff">
-                </label>
-              </div>
-              <label class="switch-row">
-                <div>
-                  <div class="field-title">执行器启动提示音</div>
-                  <div class="field-desc">默认关闭，避免夜间重启打扰</div>
-                </div>
-                <input type="checkbox" class="switch" id="bz-startup">
-              </label>
-
-              <div class="beep-tester">
-                <div class="preset-row">
-                  <span class="muted">预设试响（即时）：</span>
-                  <button class="btn btn-xs btn-secondary" data-beep="short">短滴</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="double">双滴</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="ok">成功音</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="fail">失败音</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="raid">RAID</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="countdown">关机音</button>
-                  <button class="btn btn-xs btn-secondary" data-beep="alarm">报警三连</button>
-                </div>
-                <div class="field" style="margin-top:8px;">
-                  <div class="field-head">
-                    <span class="field-title">自定义频率试响（300–3000 Hz）</span>
-                    <span class="mono" id="bz-freq-val">1200 Hz</span>
-                  </div>
-                  <div class="range-pair">
-                    <input type="range" id="bz-freq-range" min="300" max="3000" step="50" value="1200">
-                    <button class="btn btn-xs btn-secondary" id="btn-beep-custom">试响</button>
-                  </div>
-                </div>
-              </div>
 
               <div class="note-box">
-                <strong>硬件说明：</strong>
-                GeminiLake 固件按一次电源键会在约 1 秒内发出两次 0s 脉冲，建议保留 <code>1.8s</code> 防抖；Reset 键（GPIO）长按后仅对已插网线的有线口用 <code>nmcli</code> 安全恢复 DHCP，不碰 Docker 与防火墙。
+                <strong>说明：</strong>所有灯光、蜂鸣、夜间静音、日志监听与自检工具均已整合至 <strong>「声光与告警」</strong> 栏。GeminiLake 电源键建议保留 <code>1.8s</code> 防抖；Reset 键长按仅对已插网线的有线口用 <code>nmcli</code> 安全恢复 DHCP，不碰 Docker 与防火墙。
               </div>
             </div>
           </div>
@@ -931,7 +962,6 @@
       <span id="footer-priv">统一网关 · API 降权保护</span>
     </footer>
 
-    <!-- Sticky Save Bar (when dirty) -->
     <div class="save-bar hidden" id="save-bar">
       <div class="save-bar-text">检测到未保存的配置更改</div>
       <div class="save-bar-actions">

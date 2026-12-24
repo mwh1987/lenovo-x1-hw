@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.4.0
+Version: 1.5.0
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -38,6 +38,7 @@ import re
 import select
 import shutil
 import signal
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -45,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.4.0"
+EXECUTOR_VERSION = "1.5.0"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -104,7 +105,9 @@ DEFAULT_CONFIG = {
     },
     "alerts": {
         "enabled": True,
-        "poweroff_countdown": True,
+        "hold_mode": "latch",
+        "security_lan_led": False,
+        "poweroff_countdown": False,
         "vbat_daytime_led": True,
     },
     "buzzer": {
@@ -130,7 +133,20 @@ DEFAULT_CONFIG = {
         "beep_on_alert": True,
         "ssh_beep": False,
     },
+    "fnos_events": {
+        "enabled": True,
+        "poll_interval_sec": 20,
+        "storage": True,
+        "app_crash": True,
+        "login_fail": True,
+        "login_threshold": 5,
+        "cpu_alarm": False,
+        "beep_on_alert": True,
+    },
 }
+
+ALERT_HOLD_MODES = ("latch", "1h", "log_only")
+FNOS_EVENT_DB_PATH = "/usr/trim/var/eventlogger_service/logger_data.db3"
 
 JOURNAL_CRITICAL_UNITS = {
     "docker.service",
@@ -175,6 +191,15 @@ JOURNAL_LABELS = {
     "service_fail": "关键服务失败",
     "ssh_bruteforce": "SSH 爆破尝试",
 }
+
+FNOS_EVENT_LABELS = {
+    "fnos_storage": "飞牛存储告警",
+    "fnos_app": "飞牛应用异常",
+    "fnos_login": "飞牛登录失败",
+    "fnos_cpu": "飞牛 CPU 告警",
+}
+
+ALL_ALERT_LABELS = {**JOURNAL_LABELS, **FNOS_EVENT_LABELS}
 
 SLOT_TO_OFFSET = {
     1: (21, 30),  # Marvell 0000:01:00.0/ata3 -> DISK1 (white, orange)
@@ -376,7 +401,10 @@ def sanitize_config(raw):
     if isinstance(raw.get("alerts"), dict):
         al = raw["alerts"]
         cfg["alerts"]["enabled"] = bool(al.get("enabled", True))
-        cfg["alerts"]["poweroff_countdown"] = bool(al.get("poweroff_countdown", True))
+        hm = str(al.get("hold_mode") or "latch")
+        cfg["alerts"]["hold_mode"] = hm if hm in ALERT_HOLD_MODES else "latch"
+        cfg["alerts"]["security_lan_led"] = bool(al.get("security_lan_led", False))
+        cfg["alerts"]["poweroff_countdown"] = bool(al.get("poweroff_countdown", False))
         cfg["alerts"]["vbat_daytime_led"] = bool(al.get("vbat_daytime_led", True))
 
     if isinstance(raw.get("buzzer"), dict):
@@ -407,6 +435,20 @@ def sanitize_config(raw):
         try:
             cfg["journal_watch"]["ssh_threshold"] = max(2, min(30, int(jw.get("ssh_threshold", 5))))
             cfg["journal_watch"]["hold_sec"] = max(15, min(600, int(jw.get("hold_sec", 120))))
+        except (TypeError, ValueError):
+            pass
+
+    if isinstance(raw.get("fnos_events"), dict):
+        fn = raw["fnos_events"]
+        cfg["fnos_events"]["enabled"] = bool(fn.get("enabled", True))
+        cfg["fnos_events"]["storage"] = bool(fn.get("storage", True))
+        cfg["fnos_events"]["app_crash"] = bool(fn.get("app_crash", True))
+        cfg["fnos_events"]["login_fail"] = bool(fn.get("login_fail", True))
+        cfg["fnos_events"]["cpu_alarm"] = bool(fn.get("cpu_alarm", False))
+        cfg["fnos_events"]["beep_on_alert"] = bool(fn.get("beep_on_alert", True))
+        try:
+            cfg["fnos_events"]["poll_interval_sec"] = max(10, min(120, int(fn.get("poll_interval_sec", 20))))
+            cfg["fnos_events"]["login_threshold"] = max(2, min(30, int(fn.get("login_threshold", 5))))
         except (TypeError, ValueError):
             pass
 
@@ -561,6 +603,153 @@ class JournalWatcher:
                 self._terminate_proc()
             if not self._stop.is_set():
                 self._stop.wait(2.0)
+
+
+def classify_fnos_event(row, fn_cfg, login_hits, now_mono):
+    """Classify one row from fnOS eventlogger_service log table.
+
+    row = (id, serviceId, loglevel, eventId, parameter, logtime)
+    Returns (category, severity, short_msg) or None.
+    """
+    if not fn_cfg.get("enabled", True) or not row or len(row) < 6:
+        return None
+    _id, service_id, loglevel, event_id, param, _logtime = row
+    svc = str(service_id or "")
+    ev = str(event_id or "")
+    try:
+        lvl = int(loglevel or 0)
+    except (TypeError, ValueError):
+        lvl = 0
+    if not ev or lvl < 1:
+        return None
+
+    detail = ""
+    if param:
+        detail = re.sub(r"\s+", " ", str(param)).strip()[:100]
+    summary = f"{svc}/{ev}" + (f" ({detail})" if detail else "")
+
+    if ev in ("DiskWarning", "StorageBroken", "DISK_IO_ERR") and fn_cfg.get("storage", True):
+        sev = "critical" if (ev in ("StorageBroken", "DISK_IO_ERR") or lvl >= 3) else "warning"
+        return "fnos_storage", sev, summary[:160]
+
+    if ev == "APP_CRASH" or (lvl >= 2 and svc == "trim.app-center"):
+        if fn_cfg.get("app_crash", True):
+            return "fnos_app", "warning", summary[:160]
+        return None
+
+    if ev == "CPU_USAGE_ALARM" and fn_cfg.get("cpu_alarm", False):
+        return "fnos_cpu", "warning", summary[:160]
+
+    if ev == "LoginFail" and fn_cfg.get("login_fail", True):
+        login_hits.append(now_mono)
+        cutoff = now_mono - 120.0
+        while login_hits and login_hits[0] < cutoff:
+            login_hits.popleft()
+        thr = max(2, min(30, int(fn_cfg.get("login_threshold", 5))))
+        if len(login_hits) >= thr:
+            cnt = len(login_hits)
+            login_hits.clear()
+            return "fnos_login", "security", f"120s 内 {cnt} 次飞牛 Web 登录失败 ({ev})"[:160]
+
+    return None
+
+
+class FnosEventWatcher:
+    """Short-lived read-only SQLite watcher for fnOS eventlogger_service.
+
+    Strictly uses ?mode=ro URI, never holds persistent locks, skips all
+    pre-existing historical rows on startup, and degrades silently if the
+    DB is absent or fnOS changes schema in a future upgrade.
+    """
+
+    REQUIRED_COLS = {"id", "serviceId", "loglevel", "eventId"}
+
+    def __init__(self, get_cfg_fn, on_match_fn, db_path=FNOS_EVENT_DB_PATH):
+        self._get_cfg = get_cfg_fn
+        self._on_match = on_match_fn
+        self._db_path = db_path
+        self._stop = threading.Event()
+        self._thread = None
+        self.available = False
+        self.schema_ok = False
+        self.last_id = None
+        self.status_msg = "初始化中"
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def _open_ro(self):
+        return sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True, timeout=2.0)
+
+    def _poll_once(self, login_hits):
+        fn_cfg = self._get_cfg().get("fnos_events", {})
+        if not fn_cfg.get("enabled", True):
+            self.status_msg = "已禁用"
+            return
+        if not os.path.isfile(self._db_path):
+            self.available = False
+            self.schema_ok = False
+            self.status_msg = "未检测到日志库（已跳过）"
+            return
+        conn = None
+        try:
+            conn = self._open_ro()
+            cur = conn.cursor()
+            if not self.schema_ok:
+                cols = {r[1] for r in cur.execute("PRAGMA table_info(log)").fetchall()}
+                if not self.REQUIRED_COLS.issubset(cols):
+                    self.available = True
+                    self.schema_ok = False
+                    self.status_msg = "表结构变化（已自动降级）"
+                    return
+                self.schema_ok = True
+            self.available = True
+            if self.last_id is None:
+                max_row = cur.execute("SELECT MAX(id) FROM log").fetchone()
+                self.last_id = int(max_row[0] or 0) if max_row else 0
+                self.status_msg = "监听中（只读短连接）"
+                return
+            rows = cur.execute(
+                "SELECT id, serviceId, loglevel, eventId, parameter, logtime FROM log WHERE id > ? ORDER BY id ASC LIMIT 50",
+                (self.last_id,),
+            ).fetchall()
+            self.status_msg = "监听中（只读短连接）"
+            now_m = time.monotonic()
+            for row in rows:
+                try:
+                    rid = int(row[0])
+                    if rid > self.last_id:
+                        self.last_id = rid
+                except (TypeError, ValueError):
+                    pass
+                res = classify_fnos_event(row, fn_cfg, login_hits, now_m)
+                if res is not None:
+                    cat, sev, short_msg = res
+                    self._on_match(cat, sev, short_msg)
+        except sqlite3.Error as e:
+            self.status_msg = f"只读跳过 ({type(e).__name__})"
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+
+    def _loop(self):
+        login_hits = collections.deque(maxlen=64)
+        while not self._stop.is_set():
+            self._poll_once(login_hits)
+            interval = max(10, min(120, int(self._get_cfg().get("fnos_events", {}).get("poll_interval_sec", 20))))
+            self._stop.wait(interval)
 
 
 def get_configured_datadir():
@@ -1783,54 +1972,96 @@ def main():
     cur_status_alert_reason = None
     cur_poweroff_cd = None
 
-    # Journald read-only alert listener state (protected by jw_lock)
-    jw_lock = threading.Lock()
-    jw_matches = collections.deque(maxlen=10)
+    # Unified AlertBus (hardware state machine + journald + read-only fnOS eventlogger)
+    alert_lock = threading.Lock()
+    recent_alerts = collections.deque(maxlen=15)
+    latched_alerts = {}  # category -> dict(source, category, severity, label, msg, time, expires_mono, is_drill)
     jw_matched_count = 0
-    jw_alert_cat = None
-    jw_alert_msg = None
-    jw_alert_until = 0.0
-    jw_ssh_until = 0.0
-    jw_last_beep_ts = {}
-    jw_pending_publish = False
+    fnos_matched_count = 0
+    alert_last_beep_ts = {}
+    alert_pending_publish = False
+
+    def dispatch_alert(source, cat, severity, short_msg, override_hold=None, is_drill=False):
+        nonlocal jw_matched_count, fnos_matched_count, alert_pending_publish
+        now_m = time.monotonic()
+        al_cfg = cfg.get("alerts", {})
+        hold_mode = override_hold if override_hold is not None else str(al_cfg.get("hold_mode") or "latch")
+        label = ALL_ALERT_LABELS.get(cat, cat)
+        tag = "[演练] " if is_drill else ""
+        ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if is_drill:
+            expires_mono = now_m + 10.0
+        elif hold_mode == "1h":
+            expires_mono = now_m + 3600.0
+        elif hold_mode == "latch":
+            expires_mono = None
+        else:
+            expires_mono = now_m  # log_only: do not latch physical LED
+
+        with alert_lock:
+            if not is_drill:
+                if source == "journald":
+                    jw_matched_count += 1
+                elif source == "fnos_events":
+                    fnos_matched_count += 1
+            recent_alerts.append({
+                "time": ts_str,
+                "source": source,
+                "category": cat,
+                "severity": severity,
+                "label": f"{tag}{label}",
+                "msg": short_msg,
+            })
+            if hold_mode != "log_only" or is_drill:
+                latched_alerts[cat] = {
+                    "id": cat,
+                    "source": source,
+                    "category": cat,
+                    "severity": severity,
+                    "label": f"{tag}{label}",
+                    "msg": f"{tag}{short_msg}",
+                    "time": ts_str,
+                    "latched": (expires_mono is None),
+                    "expires_mono": expires_mono,
+                    "is_drill": is_drill,
+                }
+            alert_pending_publish = True
+
+        log(f"统一告警 [{source}] {tag}{label}: {short_msg[:120]}")
+
+        jw_cfg = cfg.get("journal_watch", {})
+        fn_cfg = cfg.get("fnos_events", {})
+        allow_beep = (jw_cfg.get("beep_on_alert", True) if source == "journald" else fn_cfg.get("beep_on_alert", True))
+        if allow_beep:
+            if severity == "security":
+                if jw_cfg.get("ssh_beep", False) and can_beep(critical=False):
+                    if now_m - alert_last_beep_ts.get(cat, -999.0) >= 120.0:
+                        alert_last_beep_ts[cat] = now_m
+                        beep_async("double")
+            elif severity == "critical":
+                if can_beep(critical=True) and (now_m - alert_last_beep_ts.get(cat, -999.0) >= 120.0):
+                    alert_last_beep_ts[cat] = now_m
+                    beep_async("alarm")
+            elif severity == "warning":
+                if can_beep(critical=False) and (now_m - alert_last_beep_ts.get(cat, -999.0) >= 180.0):
+                    alert_last_beep_ts[cat] = now_m
+                    beep_async("raid")
 
     def handle_journal_match(cat, short_msg, override_hold=None, is_drill=False):
-        nonlocal jw_matched_count, jw_alert_cat, jw_alert_msg, jw_alert_until, jw_ssh_until, jw_pending_publish
-        now_m = time.monotonic()
-        jw_cfg = cfg.get("journal_watch", {})
-        label = JOURNAL_LABELS.get(cat, cat)
-        tag = "[演练] " if is_drill else ""
-        hold = override_hold if override_hold is not None else max(15, min(600, int(jw_cfg.get("hold_sec", 120))))
-        ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with jw_lock:
-            if not is_drill:
-                jw_matched_count += 1
-            jw_matches.append({"time": ts_str, "category": cat, "label": f"{tag}{label}", "msg": short_msg})
-            if cat == "ssh_bruteforce":
-                jw_ssh_until = max(jw_ssh_until, now_m + (override_hold or 30))
-            else:
-                jw_alert_cat = cat
-                jw_alert_msg = f"{tag}{short_msg}"
-                jw_alert_until = max(jw_alert_until, now_m + hold)
-            jw_pending_publish = True
-        log(f"日志联动告警 {tag}{label}: {short_msg[:120]}")
-        if jw_cfg.get("beep_on_alert", True):
-            if cat == "ssh_bruteforce":
-                if jw_cfg.get("ssh_beep", False) and can_beep(critical=False):
-                    if now_m - jw_last_beep_ts.get(cat, -999.0) >= 120.0:
-                        jw_last_beep_ts[cat] = now_m
-                        beep_async("double")
-            elif cat in ("storage_io", "oom_mce"):
-                if can_beep(critical=True) and (now_m - jw_last_beep_ts.get(cat, -999.0) >= 120.0):
-                    jw_last_beep_ts[cat] = now_m
-                    beep_async("alarm")
-            elif cat == "service_fail":
-                if can_beep(critical=False) and (now_m - jw_last_beep_ts.get(cat, -999.0) >= 180.0):
-                    jw_last_beep_ts[cat] = now_m
-                    beep_async("raid")
+        sev = "security" if cat == "ssh_bruteforce" else ("critical" if cat in ("storage_io", "oom_mce") else "warning")
+        dispatch_alert("journald", cat, sev, short_msg, override_hold=override_hold, is_drill=is_drill)
+
+    def handle_fnos_match(cat, severity, short_msg, override_hold=None, is_drill=False):
+        dispatch_alert("fnos_events", cat, severity, short_msg, override_hold=override_hold, is_drill=is_drill)
+
+    def clear_all_latched():
+        with alert_lock:
+            latched_alerts.clear()
 
     journal_watcher = JournalWatcher(lambda: cfg, handle_journal_match)
     journal_watcher.start()
+    fnos_watcher = FnosEventWatcher(lambda: cfg, handle_fnos_match)
+    fnos_watcher.start()
 
     # Interactive action overrides
     last_action_id = None
@@ -1853,35 +2084,66 @@ def main():
             return bool(critical and bz.get("allow_critical_at_night", False))
         return True
 
+    def build_active_alerts():
+        now_m = time.monotonic()
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        items = []
+        # 1. Live persistent hardware states (auto-clear on recovery)
+        if fan_stall_boost:
+            items.append({"id": "fan_stall", "source": "hardware", "category": "fan_stall", "severity": "critical", "label": "风扇停转", "msg": f"检测到转速异常 {last_rpms}，已强制拉升", "time": now_str, "latched": False, "remaining_sec": 0})
+        if sensor_fail_active:
+            items.append({"id": "sensor_fail", "source": "hardware", "category": "sensor_fail", "severity": "critical", "label": "传感器失效", "msg": "温度读数缺失，已切入安全兜底转速", "time": now_str, "latched": False, "remaining_sec": 0})
+        if overheat_active:
+            items.append({"id": "overheat", "source": "hardware", "category": "overheat", "severity": "critical", "label": "持续高温", "msg": f"CPU均温 {None if last_cpu_avg is None else round(last_cpu_avg,1)}°C / HDD {last_hdd_t}°C", "time": now_str, "latched": False, "remaining_sec": 0})
+        if raid_degraded:
+            items.append({"id": "raid_degraded", "source": "hardware", "category": "raid_degraded", "severity": "warning", "label": "阵列降级", "msg": "检测到 /proc/mdstat 阵列降级，请尽快检查硬盘", "time": now_str, "latched": False, "remaining_sec": 0})
+        # 2. Latched / timed log alerts (from journald + fnOS eventlogger)
+        with alert_lock:
+            expired = [k for k, v in latched_alerts.items() if v["expires_mono"] is not None and now_m >= v["expires_mono"]]
+            for k in expired:
+                latched_alerts.pop(k, None)
+            for v in latched_alerts.values():
+                rem = 0 if v["expires_mono"] is None else max(0, int(round(v["expires_mono"] - now_m)))
+                items.append({
+                    "id": v["id"],
+                    "source": v["source"],
+                    "category": v["category"],
+                    "severity": v["severity"],
+                    "label": v["label"],
+                    "msg": v["msg"],
+                    "time": v["time"],
+                    "latched": v["latched"],
+                    "remaining_sec": rem,
+                })
+        sev_rank = {"critical": 0, "warning": 1, "security": 2, "info": 3}
+        items.sort(key=lambda x: sev_rank.get(x["severity"], 9))
+        return items
+
     def compute_status_alert():
         al = cfg.get("alerts", {})
         al_enabled = bool(al.get("enabled", True))
-        cd_enabled = bool(al.get("poweroff_countdown", True))
+        cd_enabled = bool(al.get("poweroff_countdown", False))
         vbat_led = bool(al.get("vbat_daytime_led", True))
+        sec_lan = bool(al.get("security_lan_led", False))
         cd_sec = compute_poweroff_countdown_sec(
             datetime.datetime.now(), cfg["power_schedule"], time.monotonic() - _started_mono
         )
-        now_m = time.monotonic()
-        with jw_lock:
-            j_cat = jw_alert_cat if now_m < jw_alert_until else None
-            j_rem = max(0, int(round(jw_alert_until - now_m))) if j_cat else 0
-            j_ssh = (now_m < jw_ssh_until)
-        if al_enabled and (fan_stall_boost or sensor_fail_active or overheat_active):
-            reason = "风扇停转" if fan_stall_boost else ("传感器失效" if sensor_fail_active else "持续高温")
-            return "orange_fast", reason, True, cd_sec, j_ssh
-        if al_enabled and j_cat in ("storage_io", "oom_mce"):
-            return "orange_fast", JOURNAL_LABELS.get(j_cat, "日志告警"), True, cd_sec, j_ssh
-        if al_enabled and raid_degraded:
-            return "orange_slow", "阵列降级", True, cd_sec, j_ssh
-        if al_enabled and j_cat == "service_fail":
-            return "orange_slow", JOURNAL_LABELS.get(j_cat, "服务失败"), True, cd_sec, j_ssh
+        active = build_active_alerts()
+        has_sec = sec_lan and any(a["severity"] == "security" for a in active)
+        if al_enabled:
+            crit = next((a for a in active if a["severity"] == "critical"), None)
+            if crit:
+                return "orange_fast", crit["label"], True, cd_sec, has_sec, active
+            warn = next((a for a in active if a["severity"] == "warning"), None)
+            if warn:
+                return "orange_slow", warn["label"], True, cd_sec, has_sec, active
         if cd_enabled and cd_sec is not None and 0 < cd_sec <= 120:
-            return "white_blink", "关机倒计时", False, cd_sec, j_ssh
+            return "white_blink", "关机倒计时", False, cd_sec, has_sec, active
         if disk_states and all(st == "absent" for st in disk_states.values()):
-            return "orange_on", "无硬盘", True, cd_sec, j_ssh
+            return "orange_on", "无硬盘", True, cd_sec, has_sec, active
         if vbat_led and cached_voltages.get("vbat_low") and not in_night:
-            return "orange_on", "CMOS 电池偏低", False, cd_sec, j_ssh
-        return None, None, False, cd_sec, j_ssh
+            return "orange_on", "CMOS 电池偏低", False, cd_sec, has_sec, active
+        return None, None, False, cd_sec, has_sec, active
 
     def publish_status(hdd_t=None, cpu_t=None, cpu_avg=None):
         hdd_idle_sec = None if prev_hdd_rw is None else int(max(0.0, time.monotonic() - last_hdd_io_ts))
@@ -1890,19 +2152,13 @@ def main():
             cfg["power_schedule"]["wake_time"],
             cfg["power_schedule"]["weekdays"],
         )
-        al_mode, al_reason, _, cd_sec, j_ssh = compute_status_alert()
-        now_m = time.monotonic()
-        with jw_lock:
-            j_cat = jw_alert_cat if now_m < jw_alert_until else None
-            j_rem = max(0, int(round(jw_alert_until - now_m))) if j_cat else 0
-            j_msg = jw_alert_msg if j_cat else None
-            j_ssh_rem = max(0, int(round(jw_ssh_until - now_m))) if now_m < jw_ssh_until else 0
+        al_mode, al_reason, _, cd_sec, j_ssh, active_alerts = compute_status_alert()
+        with alert_lock:
             j_cnt = jw_matched_count
-            j_recent = list(jw_matches)
-            if not j_cat and j_ssh:
-                j_cat = "ssh_bruteforce"
-                j_rem = j_ssh_rem
-                j_msg = j_recent[-1]["msg"] if j_recent else ""
+            fn_cnt = fnos_matched_count
+            rec = list(recent_alerts)
+            has_latched = bool(latched_alerts)
+            top_latched = next((a for a in active_alerts if a["source"] in ("journald", "fnos_events")), None)
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -1928,16 +2184,27 @@ def main():
             "raid_degraded": raid_degraded,
             "overheat_active": overheat_active,
             "poweroff_countdown_sec": cd_sec,
+            "active_alerts": active_alerts,
+            "has_latched_alerts": has_latched,
+            "recent_alerts": rec,
             "journal_watch": {
                 "active": journal_watcher.active,
-                "alert_active": bool(j_cat),
-                "alert_category": j_cat,
-                "alert_label": JOURNAL_LABELS.get(j_cat, "") if j_cat else "",
-                "alert_message": j_msg or "",
-                "alert_remaining_sec": j_rem,
+                "alert_active": bool(top_latched),
+                "alert_category": top_latched["category"] if top_latched else None,
+                "alert_label": top_latched["label"] if top_latched else "",
+                "alert_message": top_latched["msg"] if top_latched else "",
+                "alert_remaining_sec": top_latched["remaining_sec"] if top_latched else 0,
                 "ssh_alert_active": j_ssh,
                 "matched_count": j_cnt,
-                "recent_matches": j_recent,
+                "recent_matches": [r for r in rec if r["source"] == "journald"],
+            },
+            "fnos_events": {
+                "available": fnos_watcher.available,
+                "schema_ok": fnos_watcher.schema_ok,
+                "status_msg": fnos_watcher.status_msg,
+                "last_id": fnos_watcher.last_id,
+                "matched_count": fn_cnt,
+                "recent_matches": [r for r in rec if r["source"] == "fnos_events"],
             },
             "lan_ok": lan_ok,
             "disk_states": {str(k): v for k, v in disk_states.items()},
@@ -1981,7 +2248,6 @@ def main():
     def poll_config_and_actions(now):
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
         nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
-        nonlocal jw_alert_cat, jw_alert_msg, jw_alert_until, jw_ssh_until
         nonlocal last_fan_poll, last_led_poll
 
         if data_dir and os.path.isdir(data_dir):
@@ -2090,18 +2356,20 @@ def main():
                         else:
                             ok = beep_async(preset)
                             log(f"界面操作: 蜂鸣器试响 ({preset}) -> {'已播放' if ok else 'PC Speaker 不可用'}")
-                    elif kind == "clear_journal_alert":
-                        with jw_lock:
-                            jw_alert_cat = None
-                            jw_alert_msg = None
-                            jw_alert_until = 0.0
-                            jw_ssh_until = 0.0
-                        log("界面操作: 已清除日志联动告警")
+                    elif kind in ("clear_journal_alert", "clear_all_alerts"):
+                        clear_all_latched()
+                        log("界面操作: 已确认并清除所有锁存告警")
                     elif kind == "test_journal_alert":
                         cat = str(act.get("category") or "storage_io")
                         if cat not in JOURNAL_LABELS:
                             cat = "storage_io"
-                        handle_journal_match(cat, f"模拟 {JOURNAL_LABELS[cat]} 演练事件", override_hold=10, is_drill=True)
+                        handle_journal_match(cat, f"模拟 {JOURNAL_LABELS[cat]} 演练事件", is_drill=True)
+                    elif kind == "test_fnos_alert":
+                        cat = str(act.get("category") or "fnos_storage")
+                        if cat not in FNOS_EVENT_LABELS:
+                            cat = "fnos_storage"
+                        sev = "critical" if cat == "fnos_storage" else ("security" if cat == "fnos_login" else "warning")
+                        handle_fnos_match(cat, sev, f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件", is_drill=True)
                     elif kind == "poweroff_now":
                         arm_next = bool(act.get("arm_next", True))
                         if arm_next and cfg["power_schedule"]["enabled"]:
@@ -2129,7 +2397,6 @@ def main():
             or rst_press_ts is not None
             or now < locate_until
             or now < led_test_until
-            or now < jw_ssh_until
             or cur_status_alert_mode == "orange_fast"
         ):
             return ACTIVE_TICK
@@ -2177,7 +2444,7 @@ def main():
         loc_active = (locate_slot is not None and now < locate_until)
         br_preview = (now < breath_preview_until)
         keep_alerts = bool(cfg["night_mode"].get("keep_alerts", True))
-        al_mode, al_reason, al_critical, cd_sec, j_ssh = compute_status_alert()
+        al_mode, al_reason, al_critical, cd_sec, j_ssh, _ = compute_status_alert()
         cur_status_alert_mode = al_mode
         cur_status_alert_reason = al_reason
         cur_poweroff_cd = cd_sec
@@ -2219,7 +2486,7 @@ def main():
                 return
             # Night mode keeping critical alerts visible
             lan_white.set(0)
-            lan_blue.set(1 if ((not lan_ok and blink_phase) or (j_ssh and fast_blink)) else 0)
+            lan_blue.set(1 if ((not lan_ok or j_ssh) and blink_phase) else 0)
             for slot, (w_pin, o_pin) in disk_pins.items():
                 w_pin.set(0)
                 if loc_active and slot == locate_slot:
@@ -2233,7 +2500,7 @@ def main():
 
         if j_ssh:
             lan_white.set(0)
-            lan_blue.set(1 if fast_blink else 0)
+            lan_blue.set(1 if blink_phase else 0)
         elif lan_ok:
             lan_white.set(1)
             lan_blue.set(0)
@@ -2525,9 +2792,9 @@ def main():
                 poll_config_and_actions(now)
                 last_cfg_poll = now
 
-            if jw_pending_publish:
-                with jw_lock:
-                    jw_pending_publish = False
+            if alert_pending_publish:
+                with alert_lock:
+                    alert_pending_publish = False
                 apply_leds(now)
                 publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
 
@@ -2612,6 +2879,7 @@ def main():
                 time.sleep(timeout)
     finally:
         journal_watcher.stop()
+        fnos_watcher.stop()
         if pwr_fd is not None:
             try:
                 os.close(pwr_fd)

@@ -143,9 +143,15 @@ try:
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "clear_journal_alert"}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200
 
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}, "journal_watch": {"enabled": True, "ssh_threshold": 1}}, headers={"X-Trim-Isadmin": "true"})
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_fnos_alert", "category": "fnos_storage"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["category"] == "fnos_storage"
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "clear_all_alerts"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "hold_mode": "1h", "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}, "journal_watch": {"enabled": True, "ssh_threshold": 1}, "fnos_events": {"enabled": True, "poll_interval_sec": 3}}, headers={"X-Trim-Isadmin": "true"})
     d = json.loads(raw)
-    assert code == 200 and d["config"]["alerts"]["enabled"] is False and d["config"]["buzzer"]["reset_beep"] is True and d["config"]["journal_watch"]["ssh_threshold"] == 2
+    assert code == 200 and d["config"]["alerts"]["hold_mode"] == "1h" and d["config"]["journal_watch"]["ssh_threshold"] == 2 and d["config"]["fnos_events"]["poll_interval_sec"] == 10
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65

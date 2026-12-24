@@ -27,7 +27,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from x1hw_executor import BEEP_PRESETS, DEFAULT_CONFIG, EXECUTOR_VERSION, JOURNAL_LABELS, LED_TEST_TARGETS, sanitize_config
+from x1hw_executor import BEEP_PRESETS, DEFAULT_CONFIG, EXECUTOR_VERSION, FNOS_EVENT_LABELS, JOURNAL_LABELS, LED_TEST_TARGETS, sanitize_config
 
 MAX_BODY = 65536
 STATUS_CANDIDATES = (
@@ -48,7 +48,9 @@ ALLOWED_ACTIONS = {
     "arm_next_wakealarm",
     "beep",
     "clear_journal_alert",
+    "clear_all_alerts",
     "test_journal_alert",
+    "test_fnos_alert",
     "poweroff_now",
 }
 
@@ -334,6 +336,12 @@ def make_handler(data_dir, static_dir=None, gateway_prefix="", gateway_mode=Fals
                     cat = str(body.get("category") or "storage_io")
                     if cat not in JOURNAL_LABELS:
                         self.send_json(400, {"ok": False, "error": "unsupported journal category"})
+                        return
+                    payload["category"] = cat
+                elif act == "test_fnos_alert":
+                    cat = str(body.get("category") or "fnos_storage")
+                    if cat not in FNOS_EVENT_LABELS:
+                        self.send_json(400, {"ok": False, "error": "unsupported fnos event category"})
                         return
                     payload["category"] = cat
                 elif act == "poweroff_now":

@@ -1,7 +1,7 @@
 appname                    = lenovo-x1-hw
-version                    = 1.4.0
+version                    = 1.5.0
 display_name               = 联想 X1 硬件助手
-desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），支持极简双主题 UI、5 盘位立面抽屉、前面板 7 灯实时镜像与单灯自检矩阵、硬盘休眠呼吸与心跳闪（含休眠静默计时与迅雷冲突诊断）、IT8613E 双曲线温控（最低 PWM 20 与通用 1.5s 起转助推，支持可选 0 RPM 停转）、wakealarm 定时开关机与 WOL 状态、电压标尺/VBAT 预警与 RAPL 功耗进度条、PC Speaker 蜂鸣器自定义频率、电源键短按切灯与 Reset 安全恢复 DHCP。
+desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），内置统一声光策略总线（硬件状态机 + 只读 journald + 只读飞牛事件日志，支持锁存告警直到手动确认）；5 栏统筹「总览 / 声光与告警 / 风扇温控 / 电源与唤醒 / 按键与系统」，含浅/深双主题、5 盘位立面抽屉、PWM 20 低速助推、wakealarm 定时开关机与 WOL、电压标尺与 RAPL 功耗、电源键切灯与 Reset 安全恢复 DHCP。
 platform                   = x86
 source                     = thirdparty
 category                   = system
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.4.0 日志联动声光告警（路线 1）：新增零入侵只读 journald 监听线程（journalctl -f -n 0 -o json，不碰飞牛私有库、零额外磁盘 IO），实时识别存储 I/O 与 ATA/MD/EXT4/BTRFS 异常、OOM/MCE 硬件错误（STATUS 橙快闪 + 报警音）、关键核心服务失败（严格白名单，跳过 nut-server/trim_miniscreen/trim_wayland，STATUS 橙慢闪 + 双滴）及 120s 滑窗 SSH 爆破尝试（LAN 蓝快闪提醒，默认静音）；提供独立分类开关、演练测试与一键清除告警。
+changelog                  = v1.5.0 架构统筹升级：建立统一「声光策略总线」，汇合 3 路独立采集源（硬件状态机 + 只读 journald + 只读短连接飞牛 eventlogger_service/logger_data.db3，启动跳过历史旧账、升级改表结构自动静默降级）；默认启用「锁存告警直到手动确认」（另可选 1 小时自动消除 / 仅记录不占灯），告别无意义的短时闪烁；彻底统筹 5 栏结构，将全部灯光、声音、休眠灯效、日志监听、规则矩阵与诊断自测（默认折叠）收拢至「声光与告警」，瘦身「按键与系统」仅管物理按键、温度阈值、系统信息与备份；总览页新增统一活动/锁存告警横幅与一键确认清除。

@@ -386,10 +386,9 @@
           <div class="card-head">
             <div>
               <h2>统一声光告警总线与规则矩阵</h2>
-              <p class="muted">3 路采集（硬件状态机 · 只读 journald · 只读飞牛事件日志）汇入统一策略；一次性异常默认「锁存直到手动清除」</p>
+              <p class="muted">2 路采集（硬件状态机 · 只读飞牛日志按级别触发：普通不报、警告慢闪、错误快闪）；一次性异常默认「锁存直到手动清除」</p>
             </div>
             <div class="quick-actions">
-              <span class="status-pill pill-muted" id="jw-state-pill">journald 待启动</span>
               <span class="status-pill pill-muted" id="fn-state-pill">飞牛日志 待启动</span>
               <button class="btn btn-xs btn-warning hidden" id="btn-jw-clear">确认并清除告警</button>
             </div>
@@ -450,68 +449,20 @@
                   <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-beep="raid">试响</button></td>
                 </tr>
                 <tr>
-                  <td><span class="src-tag src-jd">journald</span></td>
-                  <td><strong>存储 I/O 与 ATA 异常</strong><div class="field-desc">I/O error / EXT4 / BTRFS / ATA / MD 故障</div></td>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>错误级日志（Error）</strong><div class="field-desc"><code>loglevel ≥ 3</code>，如 <code>DiskWarning</code> / <code>StorageBroken</code></div></td>
                   <td>STATUS 橙快闪（按保持策略）</td>
                   <td>报警三连</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="jw-storage"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="storage_io">演练</button></td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-error"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_error">演练</button></td>
                 </tr>
                 <tr>
-                  <td><span class="src-tag src-jd">journald</span></td>
-                  <td><strong>OOM / MCE 硬件错误</strong><div class="field-desc">内存耗尽杀进程、CPU/内存硬件错误</div></td>
-                  <td>STATUS 橙快闪（按保持策略）</td>
-                  <td>报警三连</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="jw-oom"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="oom_mce">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-jd">journald</span></td>
-                  <td><strong>关键核心服务失败</strong><div class="field-desc">Docker / SMB / NFS 等（跳过无硬件误报）</div></td>
+                  <td><span class="src-tag src-fn">飞牛日志</span></td>
+                  <td><strong>警告级日志（Warning）</strong><div class="field-desc"><code>loglevel = 2</code>，如 <code>APP_CRASH</code> / <code>DISK_IO_ERR</code></div></td>
                   <td>STATUS 橙慢闪（按保持策略）</td>
                   <td>双滴</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="jw-svc"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="service_fail">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-jd">journald</span></td>
-                  <td><strong>SSH 爆破尝试</strong><div class="field-desc">120s 内多次 <code>Failed password / Invalid user</code></div></td>
-                  <td>网页横幅（可选 LAN 蓝闪）</td>
-                  <td><label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-ssh-beep"><span>蜂鸣</span></label></td>
-                  <td><input type="checkbox" class="switch switch-sm" id="jw-ssh"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-jwtest="ssh_bruteforce">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-fn">飞牛日志</span></td>
-                  <td><strong>飞牛存储告警</strong><div class="field-desc"><code>DiskWarning</code> / <code>StorageBroken</code> / <code>DISK_IO_ERR</code></div></td>
-                  <td>STATUS 橙闪（按保持策略）</td>
-                  <td>报警三连 / 双滴</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="fn-storage"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_storage">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-fn">飞牛日志</span></td>
-                  <td><strong>飞牛应用崩溃与异常</strong><div class="field-desc"><code>APP_CRASH</code> 及应用中心错误</div></td>
-                  <td>STATUS 橙慢闪（按保持策略）</td>
-                  <td>双滴</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="fn-app"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_app">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-fn">飞牛日志</span></td>
-                  <td><strong>飞牛 Web 登录失败</strong><div class="field-desc"><code>LoginFail</code>（120s 滑窗阈值）</div></td>
-                  <td>网页横幅（可选 LAN 蓝闪）</td>
-                  <td>静音</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="fn-login"></td>
-                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_login">演练</button></td>
-                </tr>
-                <tr>
-                  <td><span class="src-tag src-fn">飞牛日志</span></td>
-                  <td><strong>飞牛 CPU 占用告警</strong><div class="field-desc"><code>CPU_USAGE_ALARM</code>（默认关防转码误报）</div></td>
-                  <td>STATUS 橙慢闪（按保持策略）</td>
-                  <td>双滴</td>
-                  <td><input type="checkbox" class="switch switch-sm" id="fn-cpu"></td>
-                  <td class="text-right"><span class="muted">—</span></td>
+                  <td><input type="checkbox" class="switch switch-sm" id="fn-warn"></td>
+                  <td class="text-right"><button type="button" class="btn btn-xs btn-secondary" data-fntest="fnos_warn">演练</button></td>
                 </tr>
                 <tr>
                   <td><span class="src-tag src-hw">硬件</span></td>
@@ -547,22 +498,18 @@
           </div>
 
           <div class="source-params-bar">
-            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-enabled"><span>启用 journald 监听</span></label>
-            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="jw-beep"><span>journald 蜂鸣</span></label>
-            <label class="mini-field"><span>SSH 阈值</span><input type="number" class="input input-xs" id="jw-ssh-thr" min="2" max="30" step="1"></label>
-            <span class="drawer-sep">|</span>
             <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="fn-enabled"><span>启用飞牛日志只读监听</span></label>
             <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="fn-beep"><span>飞牛日志蜂鸣</span></label>
-            <label class="mini-field"><span>Web 登录阈值</span><input type="number" class="input input-xs" id="fn-login-thr" min="2" max="30" step="1"></label>
+            <label class="inline-chk"><input type="checkbox" class="switch switch-sm" id="fn-lvl1"><span>包含 lvl=1 提醒（登录失败 / CPU 高）</span></label>
             <label class="mini-field"><span>轮询(秒)</span><input type="number" class="input input-xs" id="fn-poll" min="10" max="120" step="5"></label>
           </div>
 
           <div class="recent-alerts-head">
-            <span class="field-title">最近统一告警记录（journald + 飞牛事件日志）</span>
+            <span class="field-title">最近统一告警记录（飞牛事件日志）</span>
             <span class="muted" id="jw-summary-meta">累计捕获 0 条</span>
           </div>
           <ul class="event-list" id="jw-recent-list" style="max-height:132px;">
-            <li class="event-empty">暂无匹配的日志或飞牛事件告警</li>
+            <li class="event-empty">暂无匹配的飞牛事件告警</li>
           </ul>
         </div>
 

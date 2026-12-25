@@ -134,24 +134,24 @@ try:
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "beep", "preset": "ok"}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["queued"]["preset"] == "ok"
 
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_journal_alert", "category": "storage_io"}, headers={"X-Trim-Isadmin": "true"})
-    assert code == 200 and json.loads(raw)["queued"]["category"] == "storage_io"
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_fnos_alert", "category": "fnos_error"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["category"] == "fnos_error"
 
-    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_journal_alert", "category": "bogus"}, headers={"X-Trim-Isadmin": "true"})
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_fnos_alert", "category": "fnos_warn"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["category"] == "fnos_warn"
+
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_fnos_alert", "category": "fnos_storage"}, headers={"X-Trim-Isadmin": "true"})
     assert code == 400
 
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "clear_journal_alert"}, headers={"X-Trim-Isadmin": "true"})
-    assert code == 200
-
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_fnos_alert", "category": "fnos_storage"}, headers={"X-Trim-Isadmin": "true"})
-    assert code == 200 and json.loads(raw)["queued"]["category"] == "fnos_storage"
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "test_journal_alert", "category": "storage_io"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 400
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "clear_all_alerts"}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"alerts": {"enabled": False, "hold_mode": "1h", "vbat_daytime_led": False}, "buzzer": {"reset_beep": True, "quiet_at_night": True}, "journal_watch": {"enabled": True, "ssh_threshold": 1}, "fnos_events": {"enabled": True, "poll_interval_sec": 3}}, headers={"X-Trim-Isadmin": "true"})
     d = json.loads(raw)
-    assert code == 200 and d["config"]["alerts"]["hold_mode"] == "1h" and d["config"]["journal_watch"]["ssh_threshold"] == 2 and d["config"]["fnos_events"]["poll_interval_sec"] == 10
+    assert code == 200 and d["config"]["alerts"]["hold_mode"] == "1h" and "journal_watch" not in d["config"] and d["config"]["fnos_events"]["poll_interval_sec"] == 10
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_set_swappiness", "swappiness": 120}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["queued"]["swappiness"] == 120

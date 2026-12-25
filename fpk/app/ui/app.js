@@ -306,24 +306,12 @@
     $("bz-poweroff").checked = !!bz.poweroff_beep;
     $("bz-startup").checked = !!bz.startup_beep;
 
-    const jw = cfg.journal_watch || { enabled: true, storage_io: true, oom_mce: true, service_fail: true, ssh_bruteforce: true, ssh_threshold: 5, beep_on_alert: true, ssh_beep: false };
-    $("jw-enabled").checked = jw.enabled !== false;
-    $("jw-storage").checked = jw.storage_io !== false;
-    $("jw-oom").checked = jw.oom_mce !== false;
-    $("jw-svc").checked = jw.service_fail !== false;
-    $("jw-ssh").checked = jw.ssh_bruteforce !== false;
-    $("jw-beep").checked = jw.beep_on_alert !== false;
-    $("jw-ssh-beep").checked = !!jw.ssh_beep;
-    $("jw-ssh-thr").value = jw.ssh_threshold ?? 5;
-
-    const fn = cfg.fnos_events || { enabled: true, poll_interval_sec: 20, storage: true, app_crash: true, login_fail: true, login_threshold: 5, cpu_alarm: false, beep_on_alert: true };
+    const fn = cfg.fnos_events || { enabled: true, poll_interval_sec: 20, warn_enabled: true, error_enabled: true, include_level1: false, beep_on_alert: true };
     $("fn-enabled").checked = fn.enabled !== false;
-    $("fn-storage").checked = fn.storage !== false;
-    $("fn-app").checked = fn.app_crash !== false;
-    $("fn-login").checked = fn.login_fail !== false;
-    $("fn-cpu").checked = !!fn.cpu_alarm;
+    $("fn-error").checked = fn.error_enabled !== false;
+    $("fn-warn").checked = fn.warn_enabled !== false;
+    $("fn-lvl1").checked = !!fn.include_level1;
     $("fn-beep").checked = fn.beep_on_alert !== false;
-    $("fn-login-thr").value = fn.login_threshold ?? 5;
     $("fn-poll").value = fn.poll_interval_sec ?? 20;
 
     $("btn-pwr-short").value = cfg.buttons.power_short_max_sec;
@@ -409,24 +397,12 @@
     cfg.buzzer.poweroff_beep = $("bz-poweroff").checked;
     cfg.buzzer.startup_beep = $("bz-startup").checked;
 
-    cfg.journal_watch = cfg.journal_watch || {};
-    cfg.journal_watch.enabled = $("jw-enabled").checked;
-    cfg.journal_watch.storage_io = $("jw-storage").checked;
-    cfg.journal_watch.oom_mce = $("jw-oom").checked;
-    cfg.journal_watch.service_fail = $("jw-svc").checked;
-    cfg.journal_watch.ssh_bruteforce = $("jw-ssh").checked;
-    cfg.journal_watch.beep_on_alert = $("jw-beep").checked;
-    cfg.journal_watch.ssh_beep = $("jw-ssh-beep").checked;
-    cfg.journal_watch.ssh_threshold = Math.round(clampNum($("jw-ssh-thr").value, 2, 30, 5));
-
     cfg.fnos_events = cfg.fnos_events || {};
     cfg.fnos_events.enabled = $("fn-enabled").checked;
-    cfg.fnos_events.storage = $("fn-storage").checked;
-    cfg.fnos_events.app_crash = $("fn-app").checked;
-    cfg.fnos_events.login_fail = $("fn-login").checked;
-    cfg.fnos_events.cpu_alarm = $("fn-cpu").checked;
+    cfg.fnos_events.error_enabled = $("fn-error").checked;
+    cfg.fnos_events.warn_enabled = $("fn-warn").checked;
+    cfg.fnos_events.include_level1 = $("fn-lvl1").checked;
     cfg.fnos_events.beep_on_alert = $("fn-beep").checked;
-    cfg.fnos_events.login_threshold = Math.round(clampNum($("fn-login-thr").value, 2, 30, 5));
     cfg.fnos_events.poll_interval_sec = Math.round(clampNum($("fn-poll").value, 10, 120, 20));
 
     cfg.buttons.power_short_max_sec = clampNum($("btn-pwr-short").value, 0.3, 2.0, 1.5);
@@ -903,7 +879,6 @@
     const lanLed = $("led-lan");
     const lanDot = $("dot-lan");
     const lanSub = $("led-lan-sub");
-    const jwSt = st.journal_watch || {};
     const fnSt = st.fnos_events || {};
     const activeAlerts = st.active_alerts || [];
     const hasLatched = !!st.has_latched_alerts;
@@ -924,13 +899,6 @@
     }
 
     $("btn-jw-clear").classList.toggle("hidden", !hasLatched);
-    if (jwSt.active) {
-      $("jw-state-pill").className = "status-pill pill-ok";
-      $("jw-state-pill").textContent = `journald 监听中 (${jwSt.matched_count || 0})`;
-    } else {
-      $("jw-state-pill").className = "status-pill pill-muted";
-      $("jw-state-pill").textContent = (cfg.journal_watch && cfg.journal_watch.enabled === false) ? "journald 已禁用" : "journald 待启动";
-    }
     if (fnSt.available && fnSt.schema_ok) {
       $("fn-state-pill").className = "status-pill pill-ok";
       $("fn-state-pill").textContent = `飞牛日志 监听中 (${fnSt.matched_count || 0})`;
@@ -938,17 +906,17 @@
       $("fn-state-pill").className = "status-pill pill-muted";
       $("fn-state-pill").textContent = `飞牛日志 ${fnSt.status_msg || "不可用"}`;
     }
-    const totalMatches = (jwSt.matched_count || 0) + (fnSt.matched_count || 0);
-    $("jw-summary-meta").textContent = `累计捕获 ${totalMatches} 条（journald ${jwSt.matched_count || 0} / 飞牛 ${fnSt.matched_count || 0}）`;
+    const totalMatches = fnSt.matched_count || 0;
+    $("jw-summary-meta").textContent = `累计捕获 ${totalMatches} 条`;
     const jwList = $("jw-recent-list");
-    const recAll = (st.recent_alerts || jwSt.recent_matches || []).slice().reverse();
-    const srcLabel = (s) => s === "fnos_events" ? "飞牛日志" : (s === "journald" ? "journald" : "硬件");
+    const recAll = (st.recent_alerts || fnSt.recent_matches || []).slice().reverse();
+    const srcLabel = (s) => s === "fnos_events" ? "飞牛日志" : "硬件";
     jwList.innerHTML = recAll.length ? recAll.map((m) => `
       <li>
         <span class="event-time">${escapeHtml(m.time || "")} · [${srcLabel(m.source)}] ${escapeHtml(m.label || "")}</span>
         <span>${escapeHtml(m.msg || "")}</span>
       </li>
-    `).join("") : '<li class="event-empty">暂无匹配的日志或飞牛事件告警</li>';
+    `).join("") : '<li class="event-empty">暂无匹配的飞牛事件告警</li>';
 
     let lanCls = "off";
     if (ltTarget === "lan_white" || ltTarget === "all_white") {
@@ -963,7 +931,7 @@
     } else if (!st.executor_active) {
       lanCls = "off";
       lanSub.textContent = "—";
-    } else if (jwSt.ssh_alert_active && (ledsOn || keepAlerts)) {
+    } else if (st.security_alert_active && (ledsOn || keepAlerts)) {
       lanCls = "blue blink-slow";
       lanSub.textContent = "安全告警";
     } else if (st.lan_ok) {
@@ -1171,7 +1139,6 @@
       mkBadge(st.has_hdparm, st.has_hdparm ? "hdparm" : "缺 hdparm"),
       mkBadge(st.has_nmcli, st.has_nmcli ? "nmcli" : "缺 nmcli"),
       mkBadge(st.has_ethtool, st.has_ethtool ? "ethtool" : "缺 ethtool"),
-      mkBadge(jwSt.active, jwSt.active ? "journald 监听中" : "journald 未启", "pill-ok", "pill-muted"),
       mkBadge(fnSt.available && fnSt.schema_ok, (fnSt.available && fnSt.schema_ok) ? "飞牛日志 只读监听" : "飞牛日志 已跳过", "pill-ok", "pill-muted"),
     ].join("");
     $("hw-meta-grid").innerHTML = `
@@ -1536,9 +1503,6 @@
     $("btn-alert-goto").addEventListener("click", () => switchTab("alerts"));
     $("btn-alert-clear-top").addEventListener("click", () => sendAction({ action: "clear_all_alerts" }, "已确认并清除所有锁存告警"));
     $("btn-jw-clear").addEventListener("click", () => sendAction({ action: "clear_all_alerts" }, "已确认并清除所有锁存告警"));
-    document.querySelectorAll("button[data-jwtest]").forEach((btn) => {
-      btn.addEventListener("click", () => sendAction({ action: "test_journal_alert", category: btn.dataset.jwtest }, `已触发「${btn.textContent}」演练 (10s)`));
-    });
     document.querySelectorAll("button[data-fntest]").forEach((btn) => {
       btn.addEventListener("click", () => sendAction({ action: "test_fnos_alert", category: btn.dataset.fntest }, `已触发飞牛事件演练 (10s)`));
     });
@@ -1621,8 +1585,7 @@
       "pe-base-w", "pe-awake-w", "pe-sleep-w", "pe-price",
       "ps-enabled", "ps-off-time", "ps-wake-time",
       "bz-overheat", "bz-cpu-c", "bz-hdd-c", "bz-quiet-night", "bz-crit-night", "bz-raid", "bz-reset", "bz-locate", "bz-poweroff", "bz-startup",
-      "jw-enabled", "jw-storage", "jw-oom", "jw-svc", "jw-ssh", "jw-beep", "jw-ssh-beep", "jw-ssh-thr",
-      "fn-enabled", "fn-storage", "fn-app", "fn-login", "fn-cpu", "fn-beep", "fn-login-thr", "fn-poll",
+      "fn-enabled", "fn-error", "fn-warn", "fn-lvl1", "fn-beep", "fn-poll",
       "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-pwr-alert-first", "btn-rst-long",
     ];
     watchIds.forEach((id) => {

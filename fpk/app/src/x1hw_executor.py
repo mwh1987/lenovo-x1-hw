@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.8.2
+Version: 1.8.3
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.8.2"
+EXECUTOR_VERSION = "1.8.3"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -135,25 +135,12 @@ DEFAULT_CONFIG = {
         "locate_beep": False,
         "poweroff_beep": False,
     },
-    "journal_watch": {
-        "enabled": True,
-        "storage_io": True,
-        "oom_mce": True,
-        "service_fail": True,
-        "ssh_bruteforce": True,
-        "ssh_threshold": 5,
-        "hold_sec": 120,
-        "beep_on_alert": True,
-        "ssh_beep": False,
-    },
     "fnos_events": {
         "enabled": True,
         "poll_interval_sec": 20,
-        "storage": True,
-        "app_crash": True,
-        "login_fail": True,
-        "login_threshold": 5,
-        "cpu_alarm": False,
+        "warn_enabled": True,
+        "error_enabled": True,
+        "include_level1": False,
         "beep_on_alert": True,
     },
 }
@@ -174,58 +161,12 @@ ZRAM_MAX_SIZE_MB = 4096
 ZRAM_FALLBACK_ALGOS = ("lz4", "lz4hc", "zstd", "lzo-rle", "lzo", "deflate")
 ZRAM_ALGO_RE = re.compile(r"^[a-z0-9-]{2,16}$")
 
-JOURNAL_CRITICAL_UNITS = {
-    "docker.service",
-    "containerd.service",
-    "smbd.service",
-    "nmbd.service",
-    "nfs-server.service",
-    "mdmonitor.service",
-    "filestor_service.service",
-    "network_service.service",
-    "trim_app_center.service",
-    "extdev_service.service",
-    "dlcenter.service",
-    "postgresql.service",
-    "nginx.service",
-}
-
-JOURNAL_STORAGE_RE = re.compile(
-    r"(?:\bBuffer I/O error\b|\bI/O error, dev\b|\bEXT4-fs error\b|\bBTRFS (?:error|critical)\b"
-    r"|\bata\d+(?:\.\d+)?: .*(?:failed command|COMRESET failed|exception Emask)\b"
-    r"|Sense Key.*(?:Medium Error|Hardware Error)"
-    r"|\bmd\d+:.*(?:faulty|Disk failure|degraded)\b"
-    r"|\b(?:DegradedArray|FailSpare|DeviceDisappeared)\b)",
-    re.IGNORECASE,
-)
-JOURNAL_OOM_MCE_RE = re.compile(
-    r"(?:\bOut of memory: Killed process\b|\bmce:\s*\[Hardware Error\]|\b\[Hardware Error\])",
-    re.IGNORECASE,
-)
-JOURNAL_SVC_FAIL_RE = re.compile(
-    r"(?:Failed with result|entered failed state|Failed to start)",
-    re.IGNORECASE,
-)
-JOURNAL_SSH_FAIL_RE = re.compile(
-    r"(?:\bFailed password for\b|\bInvalid user\b)",
-    re.IGNORECASE,
-)
-
-JOURNAL_LABELS = {
-    "storage_io": "存储 I/O 异常",
-    "oom_mce": "OOM / 硬件错误",
-    "service_fail": "关键服务失败",
-    "ssh_bruteforce": "SSH 爆破尝试",
-}
-
 FNOS_EVENT_LABELS = {
-    "fnos_storage": "飞牛存储告警",
-    "fnos_app": "飞牛应用异常",
-    "fnos_login": "飞牛登录失败",
-    "fnos_cpu": "飞牛 CPU 告警",
+    "fnos_error": "飞牛错误日志",
+    "fnos_warn": "飞牛警告日志",
 }
 
-ALL_ALERT_LABELS = {**JOURNAL_LABELS, **FNOS_EVENT_LABELS}
+ALL_ALERT_LABELS = dict(FNOS_EVENT_LABELS)
 
 SLOT_TO_OFFSET = {
     1: (21, 30),  # Marvell 0000:01:00.0/ata3 -> DISK1 (white, orange)
@@ -463,192 +404,30 @@ def sanitize_config(raw):
         except (TypeError, ValueError):
             pass
 
-    if isinstance(raw.get("journal_watch"), dict):
-        jw = raw["journal_watch"]
-        cfg["journal_watch"]["enabled"] = bool(jw.get("enabled", True))
-        cfg["journal_watch"]["storage_io"] = bool(jw.get("storage_io", True))
-        cfg["journal_watch"]["oom_mce"] = bool(jw.get("oom_mce", True))
-        cfg["journal_watch"]["service_fail"] = bool(jw.get("service_fail", True))
-        cfg["journal_watch"]["ssh_bruteforce"] = bool(jw.get("ssh_bruteforce", True))
-        cfg["journal_watch"]["beep_on_alert"] = bool(jw.get("beep_on_alert", True))
-        cfg["journal_watch"]["ssh_beep"] = bool(jw.get("ssh_beep", False))
-        try:
-            cfg["journal_watch"]["ssh_threshold"] = max(2, min(30, int(jw.get("ssh_threshold", 5))))
-            cfg["journal_watch"]["hold_sec"] = max(15, min(600, int(jw.get("hold_sec", 120))))
-        except (TypeError, ValueError):
-            pass
-
     if isinstance(raw.get("fnos_events"), dict):
         fn = raw["fnos_events"]
         cfg["fnos_events"]["enabled"] = bool(fn.get("enabled", True))
-        cfg["fnos_events"]["storage"] = bool(fn.get("storage", True))
-        cfg["fnos_events"]["app_crash"] = bool(fn.get("app_crash", True))
-        cfg["fnos_events"]["login_fail"] = bool(fn.get("login_fail", True))
-        cfg["fnos_events"]["cpu_alarm"] = bool(fn.get("cpu_alarm", False))
+        cfg["fnos_events"]["warn_enabled"] = bool(fn.get("warn_enabled", True))
+        cfg["fnos_events"]["error_enabled"] = bool(fn.get("error_enabled", True))
+        cfg["fnos_events"]["include_level1"] = bool(fn.get("include_level1", False))
         cfg["fnos_events"]["beep_on_alert"] = bool(fn.get("beep_on_alert", True))
         try:
             cfg["fnos_events"]["poll_interval_sec"] = max(10, min(120, int(fn.get("poll_interval_sec", 20))))
-            cfg["fnos_events"]["login_threshold"] = max(2, min(30, int(fn.get("login_threshold", 5))))
         except (TypeError, ValueError):
             pass
 
     return cfg
 
 
-def decode_journal_msg(raw_msg):
-    if isinstance(raw_msg, str):
-        return raw_msg
-    if isinstance(raw_msg, list):
-        try:
-            return bytes(b & 0xFF for b in raw_msg).decode("utf-8", errors="ignore")
-        except (TypeError, ValueError):
-            return ""
-    return ""
-
-
-def classify_journal_entry(entry, jw_cfg, ssh_hits, now_mono):
-    """Classify one journalctl JSON record into (category, short_msg) or None.
-
-    Pure function for unit testing; strictly guards against self-loop noise
-    and harmless system units (nut-server, trim_miniscreen, trim_wayland).
-    """
-    if not isinstance(entry, dict) or not jw_cfg.get("enabled", True):
-        return None
-    unit_src = str(entry.get("_SYSTEMD_UNIT") or "")
-    ident = str(entry.get("SYSLOG_IDENTIFIER") or "")
-    transport = str(entry.get("_TRANSPORT") or "")
-    msg = decode_journal_msg(entry.get("MESSAGE")).strip()
-    if not msg:
-        return None
-    # Self-loop guard: never react to our own log lines
-    if unit_src == "lenovo-x1-hw.service" or "lenovo-x1-hw" in ident or "[lenovo-x1-hw]" in msg:
-        return None
-
-    short_msg = re.sub(r"\s+", " ", msg)[:160]
-
-    if transport == "kernel" or ident in ("kernel", "mdadm", "smartd"):
-        if jw_cfg.get("storage_io", True) and JOURNAL_STORAGE_RE.search(msg):
-            return "storage_io", short_msg
-        if jw_cfg.get("oom_mce", True) and JOURNAL_OOM_MCE_RE.search(msg):
-            return "oom_mce", short_msg
-
-    if jw_cfg.get("service_fail", True) and (ident == "systemd" or unit_src == "init.scope"):
-        target_unit = str(entry.get("UNIT") or "")
-        if target_unit in JOURNAL_CRITICAL_UNITS and JOURNAL_SVC_FAIL_RE.search(msg):
-            return "service_fail", f"{target_unit}: {short_msg}"[:160]
-        if not target_unit and JOURNAL_SVC_FAIL_RE.search(msg):
-            for u in JOURNAL_CRITICAL_UNITS:
-                if u in msg:
-                    return "service_fail", short_msg
-
-    if jw_cfg.get("ssh_bruteforce", True) and ident in ("sshd", "sshd-session"):
-        if JOURNAL_SSH_FAIL_RE.search(msg):
-            ssh_hits.append(now_mono)
-            cutoff = now_mono - 120.0
-            while ssh_hits and ssh_hits[0] < cutoff:
-                ssh_hits.popleft()
-            threshold = max(2, min(30, int(jw_cfg.get("ssh_threshold", 5))))
-            if len(ssh_hits) >= threshold:
-                count = len(ssh_hits)
-                ssh_hits.clear()
-                return "ssh_bruteforce", f"120s 内 {count} 次 SSH 登录失败 ({short_msg})"[:160]
-
-    return None
-
-
-class JournalWatcher:
-    """Zero-dependency read-only journalctl -f -n 0 -o json listener."""
-
-    def __init__(self, get_cfg_fn, on_match_fn):
-        self._get_cfg = get_cfg_fn
-        self._on_match = on_match_fn
-        self._stop = threading.Event()
-        self._proc = None
-        self._thread = None
-        self._lock = threading.Lock()
-        self.active = False
-
-    def start(self):
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-        self._terminate_proc()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        self.active = False
-
-    def _terminate_proc(self):
-        with self._lock:
-            proc = self._proc
-            self._proc = None
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-
-    def _loop(self):
-        jbin = shutil.which("journalctl")
-        if not jbin:
-            return
-        ssh_hits = collections.deque(maxlen=64)
-        while not self._stop.is_set():
-            jw_cfg = self._get_cfg().get("journal_watch", {})
-            if not jw_cfg.get("enabled", True):
-                self.active = False
-                self._terminate_proc()
-                self._stop.wait(2.0)
-                continue
-            try:
-                proc = subprocess.Popen(
-                    [jbin, "-f", "-n", "0", "-o", "json", "--no-pager"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    bufsize=1,
-                )
-            except OSError:
-                self.active = False
-                self._stop.wait(5.0)
-                continue
-            with self._lock:
-                self._proc = proc
-            self.active = True
-            try:
-                while not self._stop.is_set():
-                    if not self._get_cfg().get("journal_watch", {}).get("enabled", True):
-                        break
-                    line = proc.stdout.readline()
-                    if not line:
-                        break
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    res = classify_journal_entry(entry, self._get_cfg().get("journal_watch", {}), ssh_hits, time.monotonic())
-                    if res is not None:
-                        cat, short_msg = res
-                        self._on_match(cat, short_msg)
-            finally:
-                self.active = False
-                self._terminate_proc()
-            if not self._stop.is_set():
-                self._stop.wait(2.0)
-
-
-def classify_fnos_event(row, fn_cfg, login_hits, now_mono):
-    """Classify one row from fnOS eventlogger_service log table.
+def classify_fnos_event(row, fn_cfg, _login_hits=None, _now_mono=None):
+    """Classify one row from fnOS eventlogger_service log table by loglevel.
 
     row = (id, serviceId, loglevel, eventId, parameter, logtime)
+    Levels observed on fnOS:
+      0 = Info (普通，不报警)
+      1 = Notice / mild warning (e.g. LoginFail / CPU_USAGE_ALARM, optional)
+      2 = Warning (警告：APP_CRASH / DISK_IO_ERR 等)
+      >=3 = Error / Critical (错误：DiskWarning / StorageBroken 等)
     Returns (category, severity, short_msg) or None.
     """
     if not fn_cfg.get("enabled", True) or not row or len(row) < 6:
@@ -660,36 +439,23 @@ def classify_fnos_event(row, fn_cfg, login_hits, now_mono):
         lvl = int(loglevel or 0)
     except (TypeError, ValueError):
         lvl = 0
-    if not ev or lvl < 1:
+    if not ev or lvl <= 0:
         return None
 
     detail = ""
     if param:
         detail = re.sub(r"\s+", " ", str(param)).strip()[:100]
-    summary = f"{svc}/{ev}" + (f" ({detail})" if detail else "")
+    summary = f"[lvl={lvl}] {svc}/{ev}" + (f" ({detail})" if detail else "")
 
-    if ev in ("DiskWarning", "StorageBroken", "DISK_IO_ERR") and fn_cfg.get("storage", True):
-        sev = "critical" if (ev in ("StorageBroken", "DISK_IO_ERR") or lvl >= 3) else "warning"
-        return "fnos_storage", sev, summary[:160]
-
-    if ev == "APP_CRASH" or (lvl >= 2 and svc == "trim.app-center"):
-        if fn_cfg.get("app_crash", True):
-            return "fnos_app", "warning", summary[:160]
+    if lvl >= 3:
+        if fn_cfg.get("error_enabled", True):
+            return "fnos_error", "critical", summary[:160]
         return None
 
-    if ev == "CPU_USAGE_ALARM" and fn_cfg.get("cpu_alarm", False):
-        return "fnos_cpu", "warning", summary[:160]
-
-    if ev == "LoginFail" and fn_cfg.get("login_fail", True):
-        login_hits.append(now_mono)
-        cutoff = now_mono - 120.0
-        while login_hits and login_hits[0] < cutoff:
-            login_hits.popleft()
-        thr = max(2, min(30, int(fn_cfg.get("login_threshold", 5))))
-        if len(login_hits) >= thr:
-            cnt = len(login_hits)
-            login_hits.clear()
-            return "fnos_login", "security", f"120s 内 {cnt} 次飞牛 Web 登录失败 ({ev})"[:160]
+    if lvl == 2 or (lvl == 1 and fn_cfg.get("include_level1", False)):
+        if fn_cfg.get("warn_enabled", True):
+            return "fnos_warn", "warning", summary[:160]
+        return None
 
     return None
 
@@ -2838,17 +2604,16 @@ def main():
     cur_status_alert_reason = None
     cur_poweroff_cd = None
 
-    # Unified AlertBus (hardware state machine + journald + read-only fnOS eventlogger)
+    # Unified AlertBus (hardware state machine + read-only fnOS eventlogger)
     alert_lock = threading.Lock()
     recent_alerts = collections.deque(maxlen=15)
     latched_alerts = {}  # category -> dict(source, category, severity, label, msg, time, expires_mono, is_drill)
-    jw_matched_count = 0
     fnos_matched_count = 0
     alert_last_beep_ts = {}
     alert_pending_publish = False
 
     def dispatch_alert(source, cat, severity, short_msg, override_hold=None, is_drill=False):
-        nonlocal jw_matched_count, fnos_matched_count, alert_pending_publish
+        nonlocal fnos_matched_count, alert_pending_publish
         now_m = time.monotonic()
         al_cfg = cfg.get("alerts", {})
         hold_mode = override_hold if override_hold is not None else str(al_cfg.get("hold_mode") or "latch")
@@ -2865,11 +2630,8 @@ def main():
             expires_mono = now_m  # log_only: do not latch physical LED
 
         with alert_lock:
-            if not is_drill:
-                if source == "journald":
-                    jw_matched_count += 1
-                elif source == "fnos_events":
-                    fnos_matched_count += 1
+            if not is_drill and source == "fnos_events":
+                fnos_matched_count += 1
             recent_alerts.append({
                 "time": ts_str,
                 "source": source,
@@ -2895,16 +2657,9 @@ def main():
 
         log(f"统一告警 [{source}] {tag}{label}: {short_msg[:120]}")
 
-        jw_cfg = cfg.get("journal_watch", {})
         fn_cfg = cfg.get("fnos_events", {})
-        allow_beep = (jw_cfg.get("beep_on_alert", True) if source == "journald" else fn_cfg.get("beep_on_alert", True))
-        if allow_beep:
-            if severity == "security":
-                if jw_cfg.get("ssh_beep", False) and can_beep(critical=False):
-                    if now_m - alert_last_beep_ts.get(cat, -999.0) >= 120.0:
-                        alert_last_beep_ts[cat] = now_m
-                        beep_async("double")
-            elif severity == "critical":
+        if fn_cfg.get("beep_on_alert", True):
+            if severity == "critical":
                 if can_beep(critical=True) and (now_m - alert_last_beep_ts.get(cat, -999.0) >= 120.0):
                     alert_last_beep_ts[cat] = now_m
                     beep_async("alarm")
@@ -2913,10 +2668,6 @@ def main():
                     alert_last_beep_ts[cat] = now_m
                     beep_async("raid")
 
-    def handle_journal_match(cat, short_msg, override_hold=None, is_drill=False):
-        sev = "security" if cat == "ssh_bruteforce" else ("critical" if cat in ("storage_io", "oom_mce") else "warning")
-        dispatch_alert("journald", cat, sev, short_msg, override_hold=override_hold, is_drill=is_drill)
-
     def handle_fnos_match(cat, severity, short_msg, override_hold=None, is_drill=False):
         dispatch_alert("fnos_events", cat, severity, short_msg, override_hold=override_hold, is_drill=is_drill)
 
@@ -2924,8 +2675,6 @@ def main():
         with alert_lock:
             latched_alerts.clear()
 
-    journal_watcher = JournalWatcher(lambda: cfg, handle_journal_match)
-    journal_watcher.start()
     fnos_watcher = FnosEventWatcher(lambda: cfg, handle_fnos_match)
     fnos_watcher.start()
 
@@ -2963,7 +2712,7 @@ def main():
             items.append({"id": "overheat", "source": "hardware", "category": "overheat", "severity": "critical", "label": "持续高温", "msg": f"CPU均温 {None if last_cpu_avg is None else round(last_cpu_avg,1)}°C / HDD {last_hdd_t}°C", "time": now_str, "latched": False, "remaining_sec": 0})
         if raid_degraded:
             items.append({"id": "raid_degraded", "source": "hardware", "category": "raid_degraded", "severity": "warning", "label": "阵列降级", "msg": "检测到 /proc/mdstat 阵列降级，请尽快检查硬盘", "time": now_str, "latched": False, "remaining_sec": 0})
-        # 2. Latched / timed log alerts (from journald + fnOS eventlogger)
+        # 2. Latched / timed log alerts (from fnOS eventlogger)
         with alert_lock:
             expired = [k for k, v in latched_alerts.items() if v["expires_mono"] is not None and now_m >= v["expires_mono"]]
             for k in expired:
@@ -3020,11 +2769,9 @@ def main():
         )
         al_mode, al_reason, _, cd_sec, j_ssh, active_alerts = compute_status_alert()
         with alert_lock:
-            j_cnt = jw_matched_count
             fn_cnt = fnos_matched_count
             rec = list(recent_alerts)
             has_latched = bool(latched_alerts)
-            top_latched = next((a for a in active_alerts if a["source"] in ("journald", "fnos_events")), None)
         with zram_op_lock:
             z_busy_snap = zram_busy
             z_msg_snap = zram_last_msg
@@ -3081,18 +2828,8 @@ def main():
             "poweroff_countdown_sec": cd_sec,
             "active_alerts": active_alerts,
             "has_latched_alerts": has_latched,
+            "security_alert_active": j_ssh,
             "recent_alerts": rec,
-            "journal_watch": {
-                "active": journal_watcher.active,
-                "alert_active": bool(top_latched),
-                "alert_category": top_latched["category"] if top_latched else None,
-                "alert_label": top_latched["label"] if top_latched else "",
-                "alert_message": top_latched["msg"] if top_latched else "",
-                "alert_remaining_sec": top_latched["remaining_sec"] if top_latched else 0,
-                "ssh_alert_active": j_ssh,
-                "matched_count": j_cnt,
-                "recent_matches": [r for r in rec if r["source"] == "journald"],
-            },
             "fnos_events": {
                 "available": fnos_watcher.available,
                 "schema_ok": fnos_watcher.schema_ok,
@@ -3363,19 +3100,14 @@ def main():
                         else:
                             ok = beep_async(preset)
                             log(f"界面操作: 蜂鸣器试响 ({preset}) -> {'已播放' if ok else 'PC Speaker 不可用'}")
-                    elif kind in ("clear_journal_alert", "clear_all_alerts"):
+                    elif kind == "clear_all_alerts":
                         clear_all_latched()
                         log("界面操作: 已确认并清除所有锁存告警")
-                    elif kind == "test_journal_alert":
-                        cat = str(act.get("category") or "storage_io")
-                        if cat not in JOURNAL_LABELS:
-                            cat = "storage_io"
-                        handle_journal_match(cat, f"模拟 {JOURNAL_LABELS[cat]} 演练事件", is_drill=True)
                     elif kind == "test_fnos_alert":
-                        cat = str(act.get("category") or "fnos_storage")
+                        cat = str(act.get("category") or "fnos_error")
                         if cat not in FNOS_EVENT_LABELS:
-                            cat = "fnos_storage"
-                        sev = "critical" if cat == "fnos_storage" else ("security" if cat == "fnos_login" else "warning")
+                            cat = "fnos_error"
+                        sev = "critical" if cat == "fnos_error" else "warning"
                         handle_fnos_match(cat, sev, f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件", is_drill=True)
                     elif kind == "zram_set_swappiness":
                         with zram_op_lock:
@@ -4022,7 +3754,6 @@ def main():
         fan_cal_cancel.set()
         with energy_lock:
             save_energy_buckets(energy_buckets, energy_since)
-        journal_watcher.stop()
         fnos_watcher.stop()
         if pwr_fd is not None:
             try:

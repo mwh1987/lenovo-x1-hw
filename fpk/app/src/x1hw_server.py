@@ -33,7 +33,6 @@ from x1hw_executor import (
     DEFAULT_CONFIG,
     EXECUTOR_VERSION,
     FNOS_EVENT_LABELS,
-    JOURNAL_LABELS,
     LED_TEST_TARGETS,
     ZRAM_ALGO_RE,
     ZRAM_MAX_SIZE_MB,
@@ -63,9 +62,7 @@ ALLOWED_ACTIONS = {
     "clear_wakealarm",
     "arm_next_wakealarm",
     "beep",
-    "clear_journal_alert",
     "clear_all_alerts",
-    "test_journal_alert",
     "test_fnos_alert",
     "zram_set_swappiness",
     "zram_apply",
@@ -357,14 +354,8 @@ def make_handler(data_dir, static_dir=None, gateway_prefix="", gateway_mode=Fals
                     else:
                         preset = body.get("preset", "short")
                         payload["preset"] = preset if preset in BEEP_PRESETS else "short"
-                elif act == "test_journal_alert":
-                    cat = str(body.get("category") or "storage_io")
-                    if cat not in JOURNAL_LABELS:
-                        self.send_json(400, {"ok": False, "error": "unsupported journal category"})
-                        return
-                    payload["category"] = cat
                 elif act == "test_fnos_alert":
-                    cat = str(body.get("category") or "fnos_storage")
+                    cat = str(body.get("category") or "fnos_error")
                     if cat not in FNOS_EVENT_LABELS:
                         self.send_json(400, {"ok": False, "error": "unsupported fnos event category"})
                         return

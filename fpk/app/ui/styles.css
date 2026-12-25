@@ -1311,6 +1311,10 @@ html, body {
 }
 @media (max-width: 560px) {
   .app-shell { padding: 10px 10px 80px; }
+  .tabs { width: 100%; justify-content: space-between; padding: 3px; gap: 2px; }
+  .tab { padding: 6px 6px; font-size: 11.5px; flex: 1 1 auto; text-align: center; }
+  .zproc-bar-track { min-width: 46px; }
+  .zram-procs-details .data-table td, .zram-procs-details .data-table th { padding: 7px 6px; font-size: 11.5px; }
   .kpi-grid, .zram-kpi-grid, .zram-ctl-grid, .zram-btn-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches, .jw-params, .alert-strategy-bar { grid-template-columns: 1fr; }
   .zswap-row { grid-template-columns: 1fr; gap: 4px; }
   .save-bar { width: calc(100% - 20px); justify-content: space-between; border-radius: 12px; }

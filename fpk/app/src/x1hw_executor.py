@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.6.0
+Version: 1.6.1
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.6.0"
+EXECUTOR_VERSION = "1.6.1"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -2326,6 +2326,10 @@ def main():
     if not hw["supported"]:
         msg = "硬件兼容性检查未通过，拒绝接管：" + "；".join(hw["reasons"])
         log(msg)
+        with zram_op_lock:
+            z_busy_snap = zram_busy
+            z_msg_snap = zram_last_msg
+            z_ok_snap = zram_last_ok
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": False,
@@ -2420,6 +2424,8 @@ def main():
     cached_cpu_mhz = None
     cached_rtc = read_rtc_info()
     cached_zram = read_zram_status()
+    zram_op_lock = threading.Lock()
+    zram_busy = False
     zram_last_msg = ""
     zram_last_ok = True
     prev_hdd_rw = None
@@ -2637,6 +2643,10 @@ def main():
             rec = list(recent_alerts)
             has_latched = bool(latched_alerts)
             top_latched = next((a for a in active_alerts if a["source"] in ("journald", "fnos_events")), None)
+        with zram_op_lock:
+            z_busy_snap = zram_busy
+            z_msg_snap = zram_last_msg
+            z_ok_snap = zram_last_ok
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -2706,7 +2716,7 @@ def main():
                 "hdd_idle_sec": hdd_idle_sec,
                 "xunlei_running": cached_xunlei,
             },
-            "zram": {**cached_zram, "last_msg": zram_last_msg, "last_ok": zram_last_ok},
+            "zram": {**cached_zram, "busy": z_busy_snap, "last_msg": z_msg_snap, "last_ok": z_ok_snap},
             "fan_control_active": (cfg["fan"]["enabled"] and not it87_conflict),
             "fan_sensor_fallback": sensor_fail_active,
             "fan_stall_boost": fan_stall_boost,
@@ -2727,7 +2737,7 @@ def main():
     def poll_config_and_actions(now):
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
         nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
-        nonlocal last_fan_poll, last_led_poll, cached_zram, zram_last_msg, zram_last_ok
+        nonlocal last_fan_poll, last_led_poll, cached_zram, zram_busy, zram_last_msg, zram_last_ok, alert_pending_publish
 
         if data_dir and os.path.isdir(data_dir):
             raw, mtime = safe_read_json(os.path.join(data_dir, "config.json"))
@@ -2850,20 +2860,44 @@ def main():
                         sev = "critical" if cat == "fnos_storage" else ("security" if cat == "fnos_login" else "warning")
                         handle_fnos_match(cat, sev, f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件", is_drill=True)
                     elif kind == "zram_set_swappiness":
-                        ok, msg = apply_zram_swappiness(act.get("swappiness", 100))
-                        zram_last_ok, zram_last_msg = ok, msg
-                        cached_zram = read_zram_status()
-                        log(f"zram 操作: {msg}")
+                        with zram_op_lock:
+                            if zram_busy:
+                                zram_last_ok, zram_last_msg = False, "已有 zram 操作正在后台执行中，请稍候完成"
+                            else:
+                                ok, msg = apply_zram_swappiness(act.get("swappiness", 100))
+                                zram_last_ok, zram_last_msg = ok, msg
+                                cached_zram = read_zram_status()
+                                log(f"zram 操作: {msg}")
                     elif kind == "zram_apply":
-                        ok, msg = apply_zram_config(
-                            act.get("enabled", True),
-                            act.get("size_mb", 1024),
-                            act.get("algo", "lz4"),
-                            act.get("swappiness", 100),
-                        )
-                        zram_last_ok, zram_last_msg = ok, msg
-                        cached_zram = read_zram_status()
-                        log(f"zram 操作: {msg}")
+                        z_en = act.get("enabled", True)
+                        z_sz = act.get("size_mb", 1024)
+                        z_al = act.get("algo", "lz4")
+                        z_sw = act.get("swappiness", 100)
+                        with zram_op_lock:
+                            if zram_busy:
+                                zram_last_ok, zram_last_msg = False, "已有 zram 操作正在后台执行中，请勿重复提交"
+                                spawn_zram = False
+                            else:
+                                zram_busy = True
+                                zram_last_ok = True
+                                zram_last_msg = "正在后台安全应用 zram 设置（不阻塞灯控与风扇）..."
+                                spawn_zram = True
+                        if spawn_zram:
+                            def _run_zram_apply(en=z_en, sz=z_sz, al=z_al, sw=z_sw):
+                                nonlocal zram_busy, zram_last_ok, zram_last_msg, cached_zram, alert_pending_publish
+                                try:
+                                    ok, msg = apply_zram_config(en, sz, al, sw)
+                                except Exception as e:
+                                    ok, msg = False, f"后台应用 zram 异常: {e}"
+                                fresh = read_zram_status()
+                                with zram_op_lock:
+                                    cached_zram = fresh
+                                    zram_last_ok, zram_last_msg = ok, msg
+                                    zram_busy = False
+                                log(f"zram 操作: {msg}")
+                                with alert_lock:
+                                    alert_pending_publish = True
+                            threading.Thread(target=_run_zram_apply, daemon=True).start()
                     elif kind == "poweroff_now":
                         arm_next = bool(act.get("arm_next", True))
                         if arm_next and cfg["power_schedule"]["enabled"]:

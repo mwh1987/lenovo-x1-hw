@@ -1163,7 +1163,11 @@
 
     const mem = z.mem || {};
     const mm = z.mm_stat || null;
-    if (z.active) {
+    const busy = !!z.busy;
+    if (busy) {
+      pill.className = "status-pill pill-info";
+      pill.textContent = "zram 后台应用中...";
+    } else if (z.active) {
       pill.className = "status-pill pill-ok";
       pill.textContent = `zram0 运行中 · ${z.algo || "lz4"} · ${fmtMb(z.disksize_mb)}`;
     } else if (z.present) {
@@ -1173,6 +1177,12 @@
       pill.className = "status-pill pill-muted";
       pill.textContent = "未加载 zram 模块";
     }
+
+    const applyBtn = $("btn-zram-apply");
+    const swBtn = $("btn-zram-swappiness");
+    applyBtn.disabled = busy;
+    swBtn.disabled = busy;
+    applyBtn.textContent = busy ? "后台应用中..." : "应用 zram 设置";
 
     $("zram-mem-avail").textContent = fmtMb(mem.avail_mb);
     $("zram-mem-sub").textContent = `总计 ${fmtMb(mem.total_mb)} · 缓存 ${fmtMb(mem.cached_mb)}`;
@@ -1238,7 +1248,10 @@
     }
 
     const msgEl = $("zram-msg");
-    if (z.last_msg) {
+    if (busy) {
+      msgEl.textContent = z.last_msg || "正在后台安全应用 zram 设置（不阻塞灯控与风扇）...";
+      msgEl.className = "zram-msg muted";
+    } else if (z.last_msg) {
       msgEl.textContent = z.last_msg;
       msgEl.className = `zram-msg ${z.last_ok === false ? "err" : "ok"}`;
     } else if (z.safety_msg) {

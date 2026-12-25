@@ -175,9 +175,9 @@ try:
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "set_bootnext", "boot_num": "0005", "reboot": False}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["queued"]["boot_num"] == "0005"
 
-    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"fan": {"manual_enabled": True, "manual_pwm": 10}, "buttons": {"power_double_action": "toggle_fan_mode", "power_double_window_sec": 0.45}, "power_estimate": {"base_overhead_w": 7.5, "price_per_kwh": 0.6}}, headers={"X-Trim-Isadmin": "true"})
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"fan": {"manual_enabled": True, "manual_pwm": 10}, "buttons": {"power_short_alert_first": False}, "power_estimate": {"base_overhead_w": 7.5, "price_per_kwh": 0.6}}, headers={"X-Trim-Isadmin": "true"})
     dc = json.loads(raw)["config"]
-    assert code == 200 and dc["fan"]["manual_enabled"] is True and dc["fan"]["manual_pwm"] == 20 and dc["buttons"]["power_double_action"] == "toggle_fan_mode" and dc["power_estimate"]["base_overhead_w"] == 7.5, dc
+    assert code == 200 and dc["fan"]["manual_enabled"] is True and dc["fan"]["manual_pwm"] == 20 and dc["buttons"]["power_short_alert_first"] is False and dc["power_estimate"]["base_overhead_w"] == 7.5, dc
 
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65

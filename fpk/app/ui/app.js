@@ -329,8 +329,7 @@
     $("btn-pwr-short").value = cfg.buttons.power_short_max_sec;
     $("btn-pwr-debounce").value = cfg.buttons.power_debounce_sec;
     $("btn-pwr-long").value = cfg.buttons.power_long_sec;
-    $("btn-pwr-dbl-act").value = cfg.buttons.power_double_action || "clear_alerts";
-    $("btn-pwr-dbl-win").value = cfg.buttons.power_double_window_sec ?? 0.55;
+    $("btn-pwr-alert-first").checked = cfg.buttons.power_short_alert_first !== false;
     $("btn-rst-long").value = cfg.buttons.reset_long_sec;
 
     renderCurveTable("hdd");
@@ -433,8 +432,7 @@
     cfg.buttons.power_short_max_sec = clampNum($("btn-pwr-short").value, 0.3, 2.0, 1.5);
     cfg.buttons.power_debounce_sec = clampNum($("btn-pwr-debounce").value, 0.5, 5.0, 1.8);
     cfg.buttons.power_long_sec = clampNum($("btn-pwr-long").value, 1.8, 3.5, 2.5);
-    cfg.buttons.power_double_action = $("btn-pwr-dbl-act").value || "clear_alerts";
-    cfg.buttons.power_double_window_sec = Math.round(clampNum($("btn-pwr-dbl-win").value, 0.3, 1.0, 0.55) * 100) / 100;
+    cfg.buttons.power_short_alert_first = $("btn-pwr-alert-first").checked;
     cfg.buttons.reset_long_sec = clampNum($("btn-rst-long").value, 2.0, 15.0, 5.0);
 
     updateNightBadge();
@@ -1625,7 +1623,7 @@
       "bz-overheat", "bz-cpu-c", "bz-hdd-c", "bz-quiet-night", "bz-crit-night", "bz-raid", "bz-reset", "bz-locate", "bz-poweroff", "bz-startup",
       "jw-enabled", "jw-storage", "jw-oom", "jw-svc", "jw-ssh", "jw-beep", "jw-ssh-beep", "jw-ssh-thr",
       "fn-enabled", "fn-storage", "fn-app", "fn-login", "fn-cpu", "fn-beep", "fn-login-thr", "fn-poll",
-      "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-pwr-dbl-act", "btn-pwr-dbl-win", "btn-rst-long",
+      "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-pwr-alert-first", "btn-rst-long",
     ];
     watchIds.forEach((id) => {
       $(id).addEventListener("input", () => { setDirty(true); readFormIntoDraft(); });

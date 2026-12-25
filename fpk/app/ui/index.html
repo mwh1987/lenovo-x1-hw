@@ -571,7 +571,7 @@
           <div class="card-head">
             <div>
               <h2>物理按键与告警阈值</h2>
-              <p class="muted">电源键短按切灯（含 GeminiLake 防抖），Reset 长按仅对有线口安全恢复 DHCP</p>
+              <p class="muted">有锁存告警时单击电源键优先消警（无告警时切灯，1.8s 防抖屏蔽 ACPI 1.008s 镜像脉冲）；Reset 长按仅对有线口安全恢复 DHCP</p>
             </div>
             <span class="muted" id="btn-hw-info">设备检测中...</span>
           </div>
@@ -589,21 +589,15 @@
               <input type="number" class="input" id="btn-pwr-long" min="1.8" max="3.5" step="0.1">
             </label>
             <label class="field">
-              <span class="field-title">电源键双击动作</span>
-              <select class="input" id="btn-pwr-dbl-act">
-                <option value="clear_alerts">确认并清除锁存告警（默认）</option>
-                <option value="toggle_fan_mode">切换临时强冷 (5 分钟) / 自动</option>
-                <option value="toggle_leds">切换前面板指示灯</option>
-                <option value="none">禁用双击（单按即时切灯）</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-title">双击时间窗 (秒，0.30–1.00)</span>
-              <input type="number" class="input" id="btn-pwr-dbl-win" min="0.3" max="1.0" step="0.05">
-            </label>
-            <label class="field">
               <span class="field-title">Reset 键长按阈值 (秒，2–15)</span>
               <input type="number" class="input" id="btn-rst-long" min="2" max="15" step="0.5">
+            </label>
+            <label class="switch-row compact btn-span-2">
+              <div>
+                <div class="field-title">有锁存告警时单击电源键优先消警</div>
+                <div class="field-desc">告警亮灯期间按一下直接确认并清除告警（响成功音、不熄灯）；无告警时仍切换指示灯</div>
+              </div>
+              <input type="checkbox" class="switch" id="btn-pwr-alert-first">
             </label>
             <label class="field">
               <span class="field-title">CPU 高温告警阈值 (°C，60–98)</span>

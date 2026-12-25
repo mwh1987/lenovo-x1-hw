@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.8.1
+Version: 1.8.2
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.8.1"
+EXECUTOR_VERSION = "1.8.2"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -81,8 +81,7 @@ DEFAULT_CONFIG = {
         "power_short_max_sec": 1.5,
         "power_long_sec": 2.5,
         "power_debounce_sec": 1.8,
-        "power_double_action": "clear_alerts",
-        "power_double_window_sec": 0.55,
+        "power_short_alert_first": True,
         "reset_long_sec": 5.0,
     },
     "standby": {
@@ -377,12 +376,10 @@ def sanitize_config(raw):
             cfg["buttons"]["power_short_max_sec"] = max(0.3, min(2.0, float(bt.get("power_short_max_sec", 1.5))))
             cfg["buttons"]["power_long_sec"] = max(1.8, min(3.5, float(bt.get("power_long_sec", 2.5))))
             cfg["buttons"]["power_debounce_sec"] = max(0.5, min(5.0, float(bt.get("power_debounce_sec", 1.8))))
-            cfg["buttons"]["power_double_window_sec"] = max(0.30, min(1.00, float(bt.get("power_double_window_sec", 0.55))))
             cfg["buttons"]["reset_long_sec"] = max(2.0, min(15.0, float(bt.get("reset_long_sec", 5.0))))
         except (TypeError, ValueError):
             pass
-        dba = str(bt.get("power_double_action") or "clear_alerts")
-        cfg["buttons"]["power_double_action"] = dba if dba in POWER_DOUBLE_ACTIONS else "clear_alerts"
+        cfg["buttons"]["power_short_alert_first"] = bool(bt.get("power_short_alert_first", True))
 
     if isinstance(raw.get("standby"), dict):
         sb = raw["standby"]
@@ -2943,8 +2940,6 @@ def main():
 
     pwr_press_ts = None
     pwr_long_fired = False
-    pwr_pending_single_at = None
-    pwr_last_click_release_ts = -100.0
     pwr_last_toggle_ts = -100.0
     rst_press_ts = None
     rst_long_fired = False
@@ -3445,7 +3440,6 @@ def main():
     def compute_next_timeout(now):
         if (
             pwr_press_ts is not None
-            or pwr_pending_single_at is not None
             or rst_press_ts is not None
             or now < locate_until
             or now < led_test_until
@@ -3863,37 +3857,11 @@ def main():
         })
         publish_status(hdd_t=hdd_t, cpu_t=cpu_t, cpu_avg=cpu_avg)
 
-    def handle_power_double_click(now):
-        nonlocal leds_enabled, fan_boost_until, last_fan_poll
-        action = cfg["buttons"].get("power_double_action", "clear_alerts")
-        if action == "clear_alerts":
-            clear_all_latched()
-            beep_async("ok")
-            log("电源键双击: 已确认并清除所有锁存告警")
-        elif action == "toggle_fan_mode":
-            if time.monotonic() < fan_boost_until:
-                fan_boost_until = 0.0
-                last_fan_poll = 0.0
-                beep_async("ok")
-                log("电源键双击: 已恢复自动风扇温控")
-            else:
-                fan_boost_until = time.monotonic() + 300.0
-                last_fan_poll = 0.0
-                beep_async("double")
-                log("电源键双击: 已切换临时强冷模式（PWM 255 / 5 分钟）")
-        elif action == "toggle_leds":
-            leds_enabled = not leds_enabled
-            log(f"电源键双击: 切换指示灯 -> {'开' if leds_enabled else '关'}")
-            apply_leds(now)
-        publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
-
     def drain_power_events(now):
-        nonlocal pwr_press_ts, pwr_long_fired, pwr_pending_single_at, pwr_last_click_release_ts, pwr_last_toggle_ts, leds_enabled
+        nonlocal pwr_press_ts, pwr_long_fired, pwr_last_toggle_ts, leds_enabled
         if pwr_fd is None:
             return
         bt = cfg["buttons"]
-        dbl_action = bt.get("power_double_action", "clear_alerts")
-        dbl_win = float(bt.get("power_double_window_sec", 0.55))
         while True:
             try:
                 buf = os.read(pwr_fd, INPUT_EVENT_SIZE * 8)
@@ -3913,22 +3881,19 @@ def main():
                 elif value == 0:
                     if pwr_press_ts is not None and not pwr_long_fired:
                         held = now - pwr_press_ts
-                        if held < bt["power_short_max_sec"]:
-                            if dbl_action == "none":
-                                if (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
-                                    leds_enabled = not leds_enabled
-                                    pwr_last_toggle_ts = now
-                                    log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
-                                    apply_leds(now)
+                        if held < bt["power_short_max_sec"] and (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
+                            pwr_last_toggle_ts = now
+                            with alert_lock:
+                                has_latched = bool(latched_alerts)
+                            if bt.get("power_short_alert_first", True) and has_latched:
+                                clear_all_latched()
+                                beep_async("ok")
+                                log("电源键短按: 已确认并清除所有锁存告警（保持指示灯状态）")
                             else:
-                                # Allow ACPI synthetic down+up pair (held ~ 0ms); debounce double-click via pending window
-                                if pwr_pending_single_at is not None and now <= pwr_pending_single_at:
-                                    pwr_pending_single_at = None
-                                    pwr_last_toggle_ts = now
-                                    handle_power_double_click(now)
-                                elif (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
-                                    pwr_last_click_release_ts = now
-                                    pwr_pending_single_at = now + dbl_win
+                                leds_enabled = not leds_enabled
+                                log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
+                            apply_leds(now)
+                            publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
                     pwr_press_ts = None
                     pwr_long_fired = False
 
@@ -3954,14 +3919,6 @@ def main():
             if alert_pending_publish:
                 with alert_lock:
                     alert_pending_publish = False
-                apply_leds(now)
-                publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
-
-            if pwr_pending_single_at is not None and now >= pwr_pending_single_at:
-                pwr_pending_single_at = None
-                pwr_last_toggle_ts = now
-                leds_enabled = not leds_enabled
-                log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
                 apply_leds(now)
                 publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
 

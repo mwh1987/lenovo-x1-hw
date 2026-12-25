@@ -1180,6 +1180,7 @@ html, body {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px 12px;
 }
+.btn-span-2 { grid-column: span 2; }
 .zram-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1444,5 +1445,6 @@ html, body {
   .zram-procs-details .data-table td, .zram-procs-details .data-table th { padding: 7px 6px; font-size: 11.5px; }
   .kpi-grid, .zram-kpi-grid, .zram-ctl-grid, .zram-btn-grid, .detail-sensor-grid, .energy-kpi-grid, .energy-param-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches, .jw-params, .alert-strategy-bar { grid-template-columns: 1fr; }
   .zswap-row { grid-template-columns: 1fr; gap: 4px; }
+  .btn-span-2 { grid-column: auto; }
   .save-bar { width: calc(100% - 20px); justify-content: space-between; border-radius: 12px; }
 }

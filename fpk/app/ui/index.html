@@ -75,26 +75,35 @@
             </div>
           </div>
 
-          <div class="x1-facade">
-            <div class="x1-side-ctrl">
-              <button class="x1-pwr-btn" id="chassis-pwr" title="点击切换前面板指示灯">
-                <span class="x1-pwr-led"></span>
-                <span class="x1-pwr-txt">PWR</span>
-              </button>
-              <div class="x1-side-leds">
-                <div class="led-item" data-led="status" title="整机状态灯">
-                  <span class="led-bulb off" id="led-status"></span>
-                  <span class="led-label">STATUS</span>
-                  <span class="led-sub" id="led-status-sub">—</span>
-                </div>
-                <div class="led-item" data-led="lan" title="网络状态灯">
-                  <span class="led-bulb off" id="led-lan"></span>
-                  <span class="led-label">LAN</span>
-                  <span class="led-sub" id="led-lan-sub">—</span>
-                </div>
+          <div class="chassis-plinth">
+            <div class="chassis-stage" id="chassisStage">
+              <img class="chassis-img" src="./images/chassis.webp" alt="联想个人云 X1 前面板仿真视图" draggable="false">
+
+              <!-- 5 Interactive Physical Drive Bays -->
+              <div id="x1-bays">
+                <button type="button" class="bay-slot empty" data-slot="1" aria-label="盘位 1"><span class="bay-slot-stat">空槽</span></button>
+                <button type="button" class="bay-slot empty" data-slot="2" aria-label="盘位 2"><span class="bay-slot-stat">空槽</span></button>
+                <button type="button" class="bay-slot empty" data-slot="3" aria-label="盘位 3"><span class="bay-slot-stat">空槽</span></button>
+                <button type="button" class="bay-slot empty" data-slot="4" aria-label="盘位 4"><span class="bay-slot-stat">空槽</span></button>
+                <button type="button" class="bay-slot empty" data-slot="5" aria-label="盘位 5"><span class="bay-slot-stat">空槽</span></button>
               </div>
+
+              <!-- Clickable PWR Bar + 7 Real Front-Panel LEDs -->
+              <button type="button" class="hw-pwr" id="chassis-pwr" title="点击切换前面板指示灯" aria-label="电源键切灯"></button>
+              <span class="hw-led" data-led="status" id="led-status" title="STATUS 状态灯"></span>
+              <span class="hw-led" data-led="lan" id="led-lan" title="LAN 网络灯"></span>
+              <span class="hw-led" data-led="disk1" id="led-disk-1" title="DISK1"></span>
+              <span class="hw-led" data-led="disk2" id="led-disk-2" title="DISK2"></span>
+              <span class="hw-led" data-led="disk3" id="led-disk-3" title="DISK3"></span>
+              <span class="hw-led" data-led="disk4" id="led-disk-4" title="DISK4"></span>
+              <span class="hw-led" data-led="disk5" id="led-disk-5" title="DISK5"></span>
             </div>
-            <div class="x1-bays" id="x1-bays"></div>
+
+            <div class="chassis-readout">
+              <span class="chassis-tag"><span class="led-dot-mini off" id="dot-status"></span>STATUS：<strong id="led-status-sub">—</strong></span>
+              <span class="chassis-tag"><span class="led-dot-mini off" id="dot-lan"></span>LAN：<strong id="led-lan-sub">—</strong></span>
+              <span class="chassis-tag chassis-tag-muted" id="chassis-disk-summary">已装 0 / 5 盘</span>
+            </div>
           </div>
 
           <div class="bay-drawer hidden" id="bay-drawer"></div>

@@ -735,7 +735,7 @@
     $("drawer-close-btn").addEventListener("click", () => {
       state.selectedSlot = null;
       renderBayDrawer(st);
-      document.querySelectorAll(".bay-card").forEach((c) => c.classList.remove("selected"));
+      document.querySelectorAll(".bay-slot").forEach((c) => c.classList.remove("selected"));
     });
   }
 
@@ -824,50 +824,55 @@
     $("act-fan-boost-tab").textContent = boostTxt;
 
     const statusLed = $("led-status");
+    const statusDot = $("dot-status");
     const statusSub = $("led-status-sub");
     const alMode = st.status_alert_mode || null;
     const alReason = st.status_alert_reason || "";
     const keepAl = !!(cfg.night_mode && cfg.night_mode.keep_alerts);
     const showAlNight = keepAl && alMode && alMode !== "white_blink" && alReason !== "CMOS 电池偏低";
+    let statusCls = "off";
     if (ltTarget === "status_breath" || brPreview) {
-      statusLed.className = "led-bulb breath";
+      statusCls = "breath";
       statusSub.textContent = ltTarget ? "自检呼吸" : "预览呼吸";
     } else if (ltTarget === "status_blink") {
-      statusLed.className = "led-bulb white blink-fast";
+      statusCls = "white blink-fast";
       statusSub.textContent = "自检闪烁";
     } else if (ltTarget === "status_orange" || ltTarget === "all_orange") {
-      statusLed.className = "led-bulb orange";
+      statusCls = "orange";
       statusSub.textContent = "自检橙灯";
     } else if (ltTarget === "status_white" || ltTarget === "all_white") {
-      statusLed.className = "led-bulb white";
+      statusCls = "white";
       statusSub.textContent = "自检白灯";
     } else if (ltTarget) {
-      statusLed.className = "led-bulb off";
+      statusCls = "off";
       statusSub.textContent = "熄灭";
     } else if (alMode === "white_blink") {
-      statusLed.className = "led-bulb white blink-slow";
+      statusCls = "white blink-slow";
       statusSub.textContent = st.poweroff_countdown_sec ? `关机 ${st.poweroff_countdown_sec}s` : "关机倒计时";
     } else if (alMode === "orange_fast" && (ledsOn || showAlNight)) {
-      statusLed.className = "led-bulb orange blink-fast";
+      statusCls = "orange blink-fast";
       statusSub.textContent = alReason || "严重告警";
     } else if (alMode === "orange_slow" && (ledsOn || showAlNight)) {
-      statusLed.className = "led-bulb orange blink-slow";
+      statusCls = "orange blink-slow";
       statusSub.textContent = alReason || "阵列降级";
     } else if (alMode === "orange_on" && (ledsOn || showAlNight)) {
-      statusLed.className = "led-bulb orange";
+      statusCls = "orange";
       statusSub.textContent = alReason || "提示";
     } else if (ledsOn && st.status_led_mode === "breath") {
-      statusLed.className = "led-bulb breath";
+      statusCls = "breath";
       statusSub.textContent = "呼吸中";
     } else if (ledsOn && st.status_led_mode === "on") {
-      statusLed.className = "led-bulb white";
+      statusCls = "white";
       statusSub.textContent = "正常";
     } else {
-      statusLed.className = "led-bulb off";
+      statusCls = "off";
       statusSub.textContent = st.executor_active ? (ledsOn ? "熄灭" : "夜间/关") : "—";
     }
+    statusLed.className = `hw-led ${statusCls}`;
+    if (statusDot) statusDot.className = `led-dot-mini ${statusCls}`;
 
     const lanLed = $("led-lan");
+    const lanDot = $("dot-lan");
     const lanSub = $("led-lan-sub");
     const jwSt = st.journal_watch || {};
     const fnSt = st.fnos_events || {};
@@ -916,96 +921,98 @@
       </li>
     `).join("") : '<li class="event-empty">暂无匹配的日志或飞牛事件告警</li>';
 
+    let lanCls = "off";
     if (ltTarget === "lan_white" || ltTarget === "all_white") {
-      lanLed.className = "led-bulb white";
+      lanCls = "white";
       lanSub.textContent = "自检白";
     } else if (ltTarget === "lan_blue" || ltTarget === "all_orange") {
-      lanLed.className = "led-bulb blue";
+      lanCls = "blue";
       lanSub.textContent = "自检蓝";
     } else if (ltTarget) {
-      lanLed.className = "led-bulb off";
+      lanCls = "off";
       lanSub.textContent = "熄灭";
     } else if (!st.executor_active) {
-      lanLed.className = "led-bulb off";
+      lanCls = "off";
       lanSub.textContent = "—";
     } else if (jwSt.ssh_alert_active && (ledsOn || keepAlerts)) {
-      lanLed.className = "led-bulb blue blink-slow";
+      lanCls = "blue blink-slow";
       lanSub.textContent = "安全告警";
     } else if (st.lan_ok) {
-      lanLed.className = ledsOn ? "led-bulb white" : "led-bulb off";
+      lanCls = ledsOn ? "white" : "off";
       lanSub.textContent = ledsOn ? "已连接" : "已连接(灭)";
     } else if (ledsOn || keepAlerts) {
-      lanLed.className = "led-bulb blue blink-slow";
+      lanCls = "blue blink-slow";
       lanSub.textContent = "断开";
     } else {
-      lanLed.className = "led-bulb off";
+      lanCls = "off";
       lanSub.textContent = "断开(灭)";
     }
+    lanLed.className = `hw-led ${lanCls}`;
+    if (lanDot) lanDot.className = `led-dot-mini ${lanCls}`;
 
-    // 5-Bay Facade Cards
+    // 5-Bay Photorealistic Hotspots + 5 Real Front-Panel Disk LEDs
     const sb = cfg.standby || {};
     const hbPeriod = sb.disk_heartbeat_period_sec || 2.5;
     const hbOn = sb.disk_heartbeat_on_sec || 2.0;
     const diskStates = st.disk_states || {};
     const disksMeta = st.disks || {};
-    const baysEl = $("x1-bays");
-    baysEl.innerHTML = "";
     state.sleepingLedSlots = [];
+    let installedCount = 0;
 
     for (let slot = 1; slot <= 5; slot++) {
       const ds = diskStates[String(slot)] || "absent";
       const dm = disksMeta[String(slot)] || { slot, state: ds };
       const isEmpty = ds === "absent";
-      let bulbCls = "led-bulb off";
-      let statHtml = '<div class="bay-stat muted-stat">空槽</div>';
-      let capText = SLOT_HINT[slot];
+      if (!isEmpty) installedCount++;
+      let ledCls = "off";
+      let statText = "空槽";
+      let statMod = "muted-stat";
+      let capText = "";
 
       if (ltTarget === `disk${slot}_white` || ltTarget === "all_white") {
-        bulbCls = isEmpty ? "led-bulb off" : "led-bulb white";
+        ledCls = isEmpty ? "off" : "white";
       } else if (ltTarget === `disk${slot}_orange` || ltTarget === "all_orange") {
-        bulbCls = "led-bulb orange";
+        ledCls = "orange";
       } else if (!ltTarget && locSlot === slot) {
-        bulbCls = "led-bulb orange blink-fast";
+        ledCls = "orange blink-fast";
       } else if (!ltTarget && st.executor_active) {
-        if (ds === "warn") bulbCls = (ledsOn || keepAlerts) ? "led-bulb orange blink-slow" : "led-bulb off";
+        if (ds === "warn") ledCls = (ledsOn || keepAlerts) ? "orange blink-slow" : "off";
         else if (ds === "sleep") {
           if (ledsOn) {
             state.sleepingLedSlots.push(slot);
-            bulbCls = ((Date.now() / 1000) % hbPeriod) < hbOn ? "led-bulb white" : "led-bulb off";
+            ledCls = ((Date.now() / 1000) % hbPeriod) < hbOn ? "white" : "off";
           }
-        } else if (ds === "ok") bulbCls = ledsOn ? "led-bulb white" : "led-bulb off";
+        } else if (ds === "ok") ledCls = ledsOn ? "white" : "off";
       }
 
       if (!isEmpty) {
-        capText = dm.size_gb != null ? (dm.size_gb >= 1000 ? `${(dm.size_gb / 1000).toFixed(1)} TB` : `${dm.size_gb} GB`) : "—";
-        if (locSlot === slot) statHtml = '<div class="bay-stat warn-stat">定位中</div>';
-        else if (ds === "warn") statHtml = '<div class="bay-stat warn-stat">告警</div>';
-        else if (ds === "sleep") statHtml = '<div class="bay-stat sleep-stat">休眠</div>';
-        else if (dm.temp_c != null) statHtml = `<div class="bay-stat">${dm.temp_c}°C</div>`;
-        else statHtml = '<div class="bay-stat muted-stat">在线</div>';
+        capText = dm.size_gb != null ? (dm.size_gb >= 1000 ? `${(dm.size_gb / 1000).toFixed(1)} TB` : `${dm.size_gb} GB`) : "";
+        if (locSlot === slot) { statText = "定位中"; statMod = "warn-stat"; }
+        else if (ds === "warn") { statText = "告警"; statMod = "warn-stat"; }
+        else if (ds === "sleep") { statText = "休眠"; statMod = "sleep-stat"; }
+        else if (dm.temp_c != null) { statText = `${dm.temp_c}°C`; statMod = ""; }
+        else { statText = "在线"; statMod = "muted-stat"; }
+      } else if (locSlot === slot) {
+        statText = "测试橙灯";
+        statMod = "warn-stat";
       }
 
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bay-card"
-        + (isEmpty ? " empty" : "")
-        + (state.selectedSlot === slot ? " selected" : "")
-        + (locSlot === slot ? " locating" : "");
-      btn.dataset.slot = String(slot);
-      btn.innerHTML = `
-        <div class="bay-top">
-          <span>D${slot}</span>
-          <span class="led-bulb small ${bulbCls.replace("led-bulb ", "")}" id="led-disk-${slot}"></span>
-        </div>
-        <div class="bay-mid">
-          ${statHtml}
-          <span class="bay-cap">${escapeHtml(capText)}</span>
-        </div>
-        <span class="bay-type">${isEmpty ? "空槽" : (dm.is_hdd ? "HDD" : "SSD")}</span>
-        <div class="bay-latch"></div>
-      `;
-      baysEl.appendChild(btn);
+      const ledEl = $(`led-disk-${slot}`);
+      if (ledEl) ledEl.className = `hw-led ${ledCls}`;
+
+      const bayBtn = document.querySelector(`.bay-slot[data-slot="${slot}"]`);
+      if (bayBtn) {
+        bayBtn.className = "bay-slot "
+          + (isEmpty ? "empty" : "present")
+          + (state.selectedSlot === slot ? " selected" : "")
+          + (locSlot === slot ? " locating" : "")
+          + (!isEmpty && ds === "warn" ? " warn" : "");
+        bayBtn.title = isEmpty ? `DISK${slot} 空槽（点击可测试橙灯）` : `DISK${slot} ${dm.model || ""} · 点击查看详情与定位`;
+        bayBtn.innerHTML = `<span class="bay-slot-stat ${statMod}">${escapeHtml(statText)}</span>${capText ? `<span class="bay-slot-cap">${escapeHtml(capText)}</span>` : ""}`;
+      }
     }
+    const sumEl = $("chassis-disk-summary");
+    if (sumEl) sumEl.textContent = `已装 ${installedCount} / 5 盘`;
     renderBayDrawer(st);
 
     $("panel-mode-desc").textContent = st.executor_active
@@ -1368,11 +1375,11 @@
 
     // 5-Bay click -> toggle drawer
     $("x1-bays").addEventListener("click", (e) => {
-      const card = e.target.closest(".bay-card");
+      const card = e.target.closest(".bay-slot");
       if (!card) return;
       const slot = parseInt(card.dataset.slot, 10);
       state.selectedSlot = (state.selectedSlot === slot) ? null : slot;
-      document.querySelectorAll(".bay-card").forEach((c) => c.classList.toggle("selected", parseInt(c.dataset.slot, 10) === state.selectedSlot));
+      document.querySelectorAll(".bay-slot").forEach((c) => c.classList.toggle("selected", parseInt(c.dataset.slot, 10) === state.selectedSlot));
       renderBayDrawer((state.latest && state.latest.status) || {});
     });
 
@@ -1690,7 +1697,7 @@
     const lit = ((Date.now() / 1000) % period) < onSec;
     state.sleepingLedSlots.forEach((slot) => {
       const led = $(`led-disk-${slot}`);
-      if (led) led.className = lit ? "led-bulb small white" : "led-bulb small off";
+      if (led) led.className = lit ? "hw-led white" : "hw-led off";
     });
   }, 100);
 })();

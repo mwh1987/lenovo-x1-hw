@@ -1,5 +1,5 @@
 appname                    = lenovo-x1-hw
-version                    = 1.6.1
+version                    = 1.7.0
 display_name               = 联想 X1 硬件助手
 desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），内置统一声光策略总线（硬件状态机 + 只读 journald + 只读飞牛事件日志，支持锁存告警）与轻量 zram 内存压缩监测管理（压缩比/净省/PSI/Top10 进程 + swapoff 防 OOM 安全门禁）；5 栏统筹「总览 / 声光与告警 / 风扇温控 / 电源与唤醒 / 内存与系统」。
 platform                   = x86
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.6.1 稳定性与体验优化：① 将 zram_apply 改为后台守护线程异步执行（带互斥锁与 busy 状态上报），执行 swapoff/重建期间绝不阻塞前面板心跳灯、按键监听与风扇温控，完成后立即触发状态刷新；② 前端「内存与 zram 压缩管理」增加「后台应用中...」状态徽标、按钮禁用防连点保护；③ 完成浅色主题与手机窄屏（390px）布局复核与细节优化。
+changelog                  = v1.7.0 升级仿真前面板视图（致谢 chs72/lenovo-x1-hw MIT 素材）：① 采用实机正面渲染图 chassis.webp（61 KB）+ 等比锁定百分比热区与 7 颗物理灯孔（STATUS / LAN / DISK1–5）+ 可点击电源灯条；② 完整保留单盘休眠心跳实时同步闪烁、定位橙灯脉冲、单灯自检联动与 STATUS 分级告警；③ 适配浅/深双主题与 390px 手机窄屏。

@@ -8,9 +8,9 @@
 
 ---
 
-## 界面预览（v1.6.1 实机数据 · 深色 / 浅色双主题）
+## 界面预览（v1.7.0 实机数据 · 深色 / 浅色双主题）
 
-| 总览面板 · 深色（极简顶栏 · 5 盘位立面抽屉 · 电压标尺 · RAPL 功耗条） | 总览面板 · 浅色（自动跟随系统 / 手动切换） |
+| 总览面板 · 深色（实机仿真前面板 · 5 盘位热区 · 电压标尺 · RAPL 功耗） | 总览面板 · 浅色（自动跟随系统 / 手动切换） |
 | :---: | :---: |
 | ![总览面板（深色）](docs/screenshots/overview.png) | ![总览面板（浅色）](docs/screenshots/overview-light.png) |
 
@@ -28,7 +28,7 @@
 
 ## 用户安装说明（发给同款 X1 用户）
 
-1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.6.1_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
+1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.7.0_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
 2. 打开飞牛 **应用中心 → 手动安装**，上传该 `.fpk`。
 3. 安装时飞牛会提示「第三方未签名应用」及「高权限（root）运行」确认，点击继续即可（应用会在安装前自动校验 `IT8613E` + `INT3453:00`，非联想 X1 机型会被安全拒绝）。
 4. 完成后直接从桌面打开 **「X1 硬件助手」** 使用，**无需 SSH 执行任何命令**。
@@ -47,7 +47,7 @@ lenovo-x1-hw/
 ├── README.md                 # 使用与构建说明
 ├── .gitignore
 └── dist/
-│   └── lenovo-x1-hw_1.6.1_x86.fpk
+│   └── lenovo-x1-hw_1.7.0_x86.fpk
 └── fpk/
     ├── manifest              # 元数据（版本号、os_min_version=1.1.3100）
     ├── ICON.PNG / ICON_256.PNG
@@ -95,8 +95,8 @@ lenovo-x1-hw/
 ### 上传到 NAS
 ```bash
 scp -o UserKnownHostsFile=/dev/null \
-  dist/lenovo-x1-hw_1.6.1_x86.fpk \
-  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.6.1_x86.fpk
+  dist/lenovo-x1-hw_1.7.0_x86.fpk \
+  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.7.0_x86.fpk
 ```
 
 ---
@@ -131,9 +131,13 @@ scp -o UserKnownHostsFile=/dev/null \
 - **v1.5.0**（2026-12-24）：**统一「声光策略总线」与 5 栏彻底统筹**。汇合 3 路采集源（硬件状态机 + 只读 `journald` + **只读短连接飞牛 `eventlogger_service/logger_data.db3`**，启动跳过历史旧账、升级改表结构自动静默降级，覆盖 `DiskWarning` / `StorageBroken` / `DISK_IO_ERR` / `APP_CRASH` / `LoginFail` / 可选 `CPU_USAGE_ALARM`）；**默认「锁存告警直到手动确认清除」**（另可选 `1h` / `仅记录不占灯`），告别无人值守场景下无意义的短闪烁；所有灯光、声音、夜间静默、规则矩阵与诊断自测（默认折叠）收拢至 **「声光与告警」** 栏，**「按键与系统」** 彻底瘦身仅管按键参数、高温阈值、系统信息与备份；总览页顶部新增统一活动/锁存告警横幅与一键确认清除；`dist/lenovo-x1-hw_1.5.0_x86.fpk`（117 KB），`SHA-256` `079fa4b9f8e3b0b61c85f405add5cda145bfcf179a9e4113b6cace6f71eb3e5f`。
 - **v1.6.0**（2026-12-24）：**轻量 `zram` 内存压缩监测与安全管理 + 按键设置整合**。① 第 5 栏更名为 **「内存与系统」**，新增全宽 **「内存与 zram 压缩管理」** 卡片：每 30 秒零唤醒只读采集物理可用内存、`/dev/zram0` 与 SSD `/swapfile` 分离占用、压缩比、净节省内存、`same_pages`、PSI 内存压力、`oom_kill`、`zswap` 冲突状态及默认折叠的 **Top 10 Swap 进程排行**；② 提供免 `swapoff` 实时调节并持久化 `vm.swappiness`（`0–200`），以及按内核可用算法（`comp_algorithm`）安全启停/配置 `zram0` 容量与算法（强制执行 `MemAvailable > zram已用 + 128 MiB` 防 OOM 门禁，平滑复用 `lenovo-x1-zram.service`，**卸载插件不删除/不停用用户 zram**）；③ 将 **「物理按键与告警阈值」** 整合进 **「声光与告警」** 栏；`dist/lenovo-x1-hw_1.6.0_x86.fpk`（126 KB），`SHA-256` `254dd70388d7a5422c3ed4235d08819a7144ed34ea81206431b2bd63f04896e9`。
 - **v1.6.1**（2026-12-25）：**`zram_apply` 异步化 + 浅色/窄屏布局复核修复**。① 将 `zram_apply` 改为后台守护线程执行（带互斥锁防并发与 `busy` 状态上报），`swapoff`/重建期间绝不阻塞前面板心跳灯、按键轮询与风扇温控，完成后立即推送状态；② 前端增加「后台应用中...」状态徽标并禁用操作按钮防连点；③ 复核浅色主题与 `390px` 手机窄屏布局，修复窄屏顶栏第 5 栏裁切与 Top 10 Swap 进度条过窄问题；`dist/lenovo-x1-hw_1.6.1_x86.fpk`（126 KB），`SHA-256` `4fa8c4b3b6013fc70e0ee3a09ae677f52b19cede7f1a38c48119122f896ef9d9`。
+- **v1.7.0**（2026-12-25）：**实机仿真前面板升级**（致谢 [chs72/lenovo-x1-hw](https://github.com/chs72/lenovo-x1-hw) MIT 素材）。① 采用透明背景正面渲染图 `chassis.webp`（61 KB）+ 等比锁定百分比热区与底部 7 颗真实灯孔（`STATUS / LAN / DISK1–5`）+ 可点击电源灯条；② 完整保留并联动单盘休眠心跳闪烁、定位橙灯脉冲、单灯自检、`STATUS` 分级告警与盘位抽屉；③ 采用深色展台底座适配浅/深双主题，兼容 `390px` 手机窄屏；`dist/lenovo-x1-hw_1.7.0_x86.fpk`（188 KB），`SHA-256` `e744732b4fc788669c283927024395bf083445352a00ea91d5854a5b64e34091`。
 
 ---
 
 ## 开源协议与免责声明
 
 本项目基于 [MIT License](LICENSE) 开源。仅针对**联想 X1 个人云（GeminiLake N4020 + ITE IT8613E）**硬件实测验证，请勿在其他机型上强制运行底层端口脚本。
+
+### 致谢
+- 前面板正面渲染素材 `fpk/app/ui/images/chassis.webp` 与百分比热区坐标源自 [chs72/lenovo-x1-hw](https://github.com/chs72/lenovo-x1-hw)（MIT License），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -1,5 +1,5 @@
 appname                    = lenovo-x1-hw
-version                    = 1.8.0
+version                    = 1.8.1
 display_name               = 联想 X1 硬件助手
 desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的飞牛一体化硬件助手，安装即用、免 SSH。含实机仿真前面板、统一声光策略总线、电源键双击消警/切模式、风扇手动定速与 PWM–RPM 一键实机标定、硬盘唤醒元凶追踪、24h 休眠率与估算月度电费、分核/核显/主板细化温度频率、1000M/100M 网口速率、UEFI 双系统一键切换、wakealarm 与 WOL、轻量 zram 管理。
 platform                   = x86
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.8.0 全方位深度进化（8 项实机实用功能）：① 新增「硬盘唤醒元凶追踪器」（基于 /proc/diskstats 与 /proc/*/io 增量记录唤醒时间线，同时移除迅雷单独检测提示）；② 新增「风扇 PWM–RPM 一键实机标定」（异步扫描 100→0 实测最低稳转并推荐静音下限）及「手动定速滑块」（含高温强制拉升安全保护）；③ 新增「24h 休眠率统计 & 估算整机功耗/月度电费」（支持自定义外围基础功耗、盘耗与电价）；④ 新增「分核 Core 0/1、iGPU 核显与主板细化温度及主频」；⑤ 新增「1000M/100M 网口速率」展示；⑥ 新增「UEFI 双系统引导切换」（efibootmgr 自动探测，单系统自动隐藏，支持 BootNext 仅设置或立即重启）；⑦ 新增「电源键双击」消警 / 切临时强冷 / 切灯（保留防抖过滤 ACPI 回弹）。
+changelog                  = v1.8.1 紧急修复：修复 v1.8.0 中电源键短按/双击在 GeminiLake ACPI Power Button 上的误过滤 bug（ACPI 电源键在同一时刻上报 press/release，held 接近 0ms，此前 0.04s 下限与 0.08s gap 判断会丢弃点击事件）。

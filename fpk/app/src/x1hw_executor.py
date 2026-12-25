@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.8.0
+Version: 1.8.1
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.8.0"
+EXECUTOR_VERSION = "1.8.1"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -3913,7 +3913,7 @@ def main():
                 elif value == 0:
                     if pwr_press_ts is not None and not pwr_long_fired:
                         held = now - pwr_press_ts
-                        if 0.04 <= held < bt["power_short_max_sec"]:
+                        if held < bt["power_short_max_sec"]:
                             if dbl_action == "none":
                                 if (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
                                     leds_enabled = not leds_enabled
@@ -3921,9 +3921,8 @@ def main():
                                     log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
                                     apply_leds(now)
                             else:
-                                # Double-click window check with minimum gap to filter ACPI contact bounce
-                                gap = pwr_press_ts - pwr_last_click_release_ts
-                                if pwr_pending_single_at is not None and now <= pwr_pending_single_at and gap >= 0.08:
+                                # Allow ACPI synthetic down+up pair (held ~ 0ms); debounce double-click via pending window
+                                if pwr_pending_single_at is not None and now <= pwr_pending_single_at:
                                     pwr_pending_single_at = None
                                     pwr_last_toggle_ts = now
                                     handle_power_double_click(now)

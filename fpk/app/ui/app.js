@@ -262,6 +262,19 @@
     $("fan-hyst").value = cfg.fan.hysteresis_c;
     $("fan-samples").value = cfg.fan.cpu_avg_samples;
     $("fan-poll").value = cfg.fan.poll_interval_sec;
+    const manEn = !!cfg.fan.manual_enabled;
+    const manPwm = cfg.fan.manual_pwm != null ? cfg.fan.manual_pwm : 65;
+    document.querySelectorAll("#fan-mode-seg .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.fanMode === (manEn ? "manual" : "auto")));
+    $("fan-manual-range").value = manPwm;
+    $("fan-manual-pwm").value = manPwm;
+    $("fan-manual-val").textContent = manEn ? `手动 PWM ${manPwm} (${Math.round((manPwm / 255) * 100)}%)` : "当前为自动双曲线模式";
+    document.querySelector(".fan-manual-box")?.classList.toggle("disabled-slider", !manEn);
+
+    const pe = cfg.power_estimate || { base_overhead_w: 6.0, hdd_awake_w: 5.0, hdd_sleep_w: 0.7, price_per_kwh: 0.55 };
+    $("pe-base-w").value = pe.base_overhead_w ?? 6.0;
+    $("pe-awake-w").value = pe.hdd_awake_w ?? 5.0;
+    $("pe-sleep-w").value = pe.hdd_sleep_w ?? 0.7;
+    $("pe-price").value = pe.price_per_kwh ?? 0.55;
 
     const ps = cfg.power_schedule || { enabled: false, poweroff_time: "01:00", wake_time: "07:30", weekdays: [1, 2, 3, 4, 5, 6, 7] };
     $("ps-enabled").checked = !!ps.enabled;
@@ -316,6 +329,8 @@
     $("btn-pwr-short").value = cfg.buttons.power_short_max_sec;
     $("btn-pwr-debounce").value = cfg.buttons.power_debounce_sec;
     $("btn-pwr-long").value = cfg.buttons.power_long_sec;
+    $("btn-pwr-dbl-act").value = cfg.buttons.power_double_action || "clear_alerts";
+    $("btn-pwr-dbl-win").value = cfg.buttons.power_double_window_sec ?? 0.55;
     $("btn-rst-long").value = cfg.buttons.reset_long_sec;
 
     renderCurveTable("hdd");
@@ -343,6 +358,14 @@
 
     cfg.fan.enabled = $("fan-enabled").checked;
     cfg.fan.allow_zero_rpm = $("fan-allow-zero").checked;
+    const manBtn = document.querySelector("#fan-mode-seg .seg-btn.active");
+    cfg.fan.manual_enabled = (manBtn ? manBtn.dataset.fanMode === "manual" : false);
+    const rawMan = Math.round(clampNum($("fan-manual-pwm").value, 0, 255, 65));
+    cfg.fan.manual_pwm = rawMan <= 0 ? 0 : Math.max(MIN_NONZERO_PWM, Math.min(255, rawMan));
+    $("fan-manual-val").textContent = cfg.fan.manual_enabled
+      ? `手动 PWM ${cfg.fan.manual_pwm} (${Math.round((cfg.fan.manual_pwm / 255) * 100)}%)`
+      : "当前为自动双曲线模式";
+    document.querySelector(".fan-manual-box")?.classList.toggle("disabled-slider", !cfg.fan.manual_enabled);
     updateFanMinLabels();
     const rawMin = Math.round(clampNum($("fan-min-pwm").value, 0, 255, 65));
     cfg.fan.min_pwm = (cfg.fan.allow_zero_rpm && rawMin < MIN_NONZERO_PWM) ? 0 : Math.max(MIN_NONZERO_PWM, Math.min(255, rawMin));
@@ -350,6 +373,12 @@
     cfg.fan.hysteresis_c = clampNum($("fan-hyst").value, 0, 10, 2.0);
     cfg.fan.cpu_avg_samples = Math.round(clampNum($("fan-samples").value, 1, 10, 3));
     cfg.fan.poll_interval_sec = clampNum($("fan-poll").value, 3, 60, 10);
+
+    cfg.power_estimate = cfg.power_estimate || {};
+    cfg.power_estimate.base_overhead_w = Math.round(clampNum($("pe-base-w").value, 0, 50, 6.0) * 10) / 10;
+    cfg.power_estimate.hdd_awake_w = Math.round(clampNum($("pe-awake-w").value, 0, 20, 5.0) * 10) / 10;
+    cfg.power_estimate.hdd_sleep_w = Math.round(clampNum($("pe-sleep-w").value, 0, 5, 0.7) * 10) / 10;
+    cfg.power_estimate.price_per_kwh = Math.round(clampNum($("pe-price").value, 0, 5, 0.55) * 100) / 100;
 
     cfg.power_schedule = cfg.power_schedule || {};
     cfg.power_schedule.enabled = $("ps-enabled").checked;
@@ -404,6 +433,8 @@
     cfg.buttons.power_short_max_sec = clampNum($("btn-pwr-short").value, 0.3, 2.0, 1.5);
     cfg.buttons.power_debounce_sec = clampNum($("btn-pwr-debounce").value, 0.5, 5.0, 1.8);
     cfg.buttons.power_long_sec = clampNum($("btn-pwr-long").value, 1.8, 3.5, 2.5);
+    cfg.buttons.power_double_action = $("btn-pwr-dbl-act").value || "clear_alerts";
+    cfg.buttons.power_double_window_sec = Math.round(clampNum($("btn-pwr-dbl-win").value, 0.3, 1.0, 0.55) * 100) / 100;
     cfg.buttons.reset_long_sec = clampNum($("btn-rst-long").value, 2.0, 15.0, 5.0);
 
     updateNightBadge();
@@ -939,7 +970,8 @@
       lanSub.textContent = "安全告警";
     } else if (st.lan_ok) {
       lanCls = ledsOn ? "white" : "off";
-      lanSub.textContent = ledsOn ? "已连接" : "已连接(灭)";
+      const spTxt = st.lan_speed_mbps ? ` · ${st.lan_speed_mbps}M` : "";
+      lanSub.textContent = (ledsOn ? "已连接" : "已连接(灭)") + spTxt;
     } else if (ledsOn || keepAlerts) {
       lanCls = "blue blink-slow";
       lanSub.textContent = "断开";
@@ -1061,6 +1093,8 @@
     // Voltage Gauges & RAPL Power Bars & Standby Hint
     renderVoltageGauges(st.voltages || {});
     renderRaplBars(rapl);
+    renderDetailedSensors(st.detailed_sensors || {});
+    renderEnergyCard(st.energy || {});
     const sd = st.standby_diag || {};
     if (sd.hdd_idle_sec != null) {
       const idleMin = Math.floor(sd.hdd_idle_sec / 60);
@@ -1069,22 +1103,31 @@
     } else {
       $("hdd-idle-badge").textContent = "HDD 静默 —";
     }
-    $("xunlei-warning").classList.toggle("hidden", !sd.xunlei_running);
+    const wakeList = (sd.wake_events || []).slice().reverse();
+    $("wake-count-pill").textContent = `${wakeList.length} 次记录`;
+    $("wake-events-list").innerHTML = wakeList.length ? wakeList.map((w) => {
+      const procs = (w.top_procs || []).map((p) => `${escapeHtml(p.name)} (${p.write_kb}K写/${p.read_kb}K读)`).join(" · ") || "内核 / 页缓存 / 硬件唤醒";
+      const slotTxt = w.slot ? `D${w.slot} ` : "";
+      const rwTxt = w.rw_kb > 0 ? ` · I/O ${w.rw_kb} KB` : "";
+      return `<li><span class="event-time">${escapeHtml(w.time || "")} · ${slotTxt}/dev/${escapeHtml(w.dev || "")}${rwTxt}</span><span>疑似进程：${procs}</span></li>`;
+    }).join("") : '<li class="event-empty">暂无机械盘唤醒记录（持续保持休眠或静默）</li>';
 
-    // Fan flags
+    // Fan flags & calibration panel
     const flags = [];
     if (st.it87_conflict) flags.push('<span class="status-pill pill-warn">it87 已加载，风扇控制已让权</span>');
     if (st.fan_sensor_fallback) flags.push('<span class="status-pill pill-danger">传感器异常，安全兜底转速</span>');
     if (st.fan_stall_boost) flags.push('<span class="status-pill pill-danger">风扇停转告警，正在强制拉升</span>');
     if (st.fan_boost_active) flags.push('<span class="status-pill pill-info">临时全速吹风中 (PWM 255)</span>');
+    if (st.fan_manual_active) flags.push('<span class="status-pill pill-info">手动定速模式</span>');
     if (!flags.length && st.executor_active) {
       flags.push(st.fan_control_active
         ? '<span class="status-pill pill-ok">EC 风扇温控运行中</span>'
         : '<span class="status-pill pill-muted">风扇温控已关闭</span>');
     }
     $("fan-flags").innerHTML = flags.join("");
+    renderFanCalibration(st.fan_calibration || {});
 
-    // Power & WOL Tab
+    // Power & WOL Tab (with 1000M/100M link speed)
     const rtc = st.rtc || {};
     $("rtc-irq-pill").className = rtc.alarm_irq ? "status-pill pill-ok" : "status-pill pill-muted";
     $("rtc-irq-pill").textContent = rtc.alarm_irq ? "已挂唤醒闹钟" : "未挂闹钟";
@@ -1095,15 +1138,24 @@
       <div class="hw-meta-item"><span>下次计划开机</span><strong>${escapeHtml(st.next_wake_at || "—")}</strong></div>
     `;
     const wols = st.wol || [];
-    $("wol-tbody").innerHTML = wols.length ? wols.map((w) => `
+    $("wol-tbody").innerHTML = wols.length ? wols.map((w) => {
+      let linkHtml = '<span class="status-pill pill-muted">未插线</span>';
+      if (w.carrier) {
+        const sp = w.speed_mbps;
+        const slow = sp && sp < 1000;
+        const spTxt = sp ? ` · ${sp}M` : "";
+        linkHtml = `<span class="status-pill ${slow ? "pill-warn" : "pill-ok"}">已连接${spTxt}</span>`;
+      }
+      return `
       <tr>
         <td class="mono"><strong>${escapeHtml(w.iface)}</strong></td>
         <td class="mono"><span class="mac-copy" data-mac="${escapeHtml(w.mac)}" title="点击复制 MAC">${escapeHtml(w.mac || "—")}</span></td>
-        <td>${w.carrier ? '<span class="status-pill pill-ok">已连接</span>' : '<span class="status-pill pill-muted">未插线</span>'}</td>
+        <td>${linkHtml}</td>
         <td class="mono">${escapeHtml(w.wol || "—")}</td>
         <td class="mono">${escapeHtml(w.wakeup || "—")}</td>
-      </tr>
-    `).join("") : '<tr><td colspan="5" class="muted">暂无有线网口信息</td></tr>';
+      </tr>`;
+    }).join("") : '<tr><td colspan="5" class="muted">暂无有线网口信息</td></tr>';
+    renderBootMenu(st.boot_menu || {});
 
     // System Tab
     const dmi = st.dmi || {};
@@ -1157,6 +1209,128 @@
     if (v >= 1024) return `${(v / 1024).toFixed(2)} GiB`;
     if (v === 0) return "0 B";
     return `${v.toFixed(v < 10 ? 1 : 0)} MiB`;
+  }
+
+  function renderDetailedSensors(ds) {
+    const wrap = $("detail-sensors");
+    const items = [];
+    (ds.cores || []).forEach((c) => {
+      items.push({
+        label: `CPU Core ${c.id}`,
+        sub: c.freq_mhz != null ? `${c.freq_mhz} MHz` : "频率 —",
+        val: c.temp_c != null ? `${c.temp_c.toFixed(1)}°C` : "—",
+      });
+    });
+    const g = ds.gpu || {};
+    if (g.temp_c != null || g.cur_mhz != null) {
+      const subParts = [];
+      if (g.cur_mhz != null) subParts.push(`${g.cur_mhz} MHz`);
+      if (g.max_mhz != null) subParts.push(`峰值 ${g.max_mhz}`);
+      items.push({
+        label: "iGPU 核显 (i915)",
+        sub: subParts.join(" / ") || "频率 —",
+        val: g.temp_c != null ? `${g.temp_c.toFixed(1)}°C` : "—",
+      });
+    }
+    if (ds.board_c != null) {
+      items.push({
+        label: "主板 (acpitz)",
+        sub: "ACPI 热区",
+        val: `${ds.board_c.toFixed(1)}°C`,
+      });
+    }
+    wrap.innerHTML = items.length ? items.map((it) => `
+      <div class="ds-item">
+        <div>
+          <div class="ds-label">${escapeHtml(it.label)}</div>
+          <div class="ds-sub">${escapeHtml(it.sub)}</div>
+        </div>
+        <div class="ds-val">${escapeHtml(it.val)}</div>
+      </div>
+    `).join("") : '<div class="muted">等待细化传感器采样...</div>';
+  }
+
+  function renderEnergyCard(en) {
+    if (!en || en.est_now_w == null) return;
+    $("en-sleep-pct").textContent = en.hdd_sleep_pct != null ? `${en.hdd_sleep_pct.toFixed(1)}%` : "无 HDD";
+    $("en-now-w").textContent = `${Number(en.est_now_w).toFixed(1)} W`;
+    $("en-pkg-wh").textContent = `${Number(en.pkg_wh || 0).toFixed(3)} Wh`;
+    $("en-month-cost").textContent = `¥${Number(en.est_month_cost || 0).toFixed(1)} / 月`;
+    const mins = Math.max(0, Math.round((en.tracked_sec || 0) / 60));
+    $("energy-since-badge").textContent = mins >= 60 ? `已统计 ${(mins / 60).toFixed(1)} 小时` : `已统计 ${mins} 分钟`;
+  }
+
+  function renderFanCalibration(cal) {
+    const box = $("fan-cal-box");
+    const results = cal.results || [];
+    const active = !!cal.active;
+    const calBtn = $("act-fan-calibrate");
+    calBtn.disabled = active;
+    calBtn.textContent = active ? `标定中 (${cal.step || 0}/${cal.total || 8})` : "PWM–RPM 一键标定";
+
+    if (!active && !results.length && !cal.msg) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    $("fan-cal-title").textContent = active
+      ? `正在标定 (${cal.step || 0}/${cal.total || 8} · 当前 PWM ${cal.current_pwm ?? "—"})`
+      : "PWM–RPM 实机标定结果";
+    $("fan-cal-msg").textContent = cal.msg || "";
+    $("btn-fan-cal-stop").classList.toggle("hidden", !active);
+    const recBtn = $("btn-apply-cal-rec");
+    recBtn.classList.toggle("hidden", active || cal.recommended_min_pwm == null);
+    if (cal.recommended_min_pwm != null) {
+      recBtn.dataset.rec = String(cal.recommended_min_pwm);
+      recBtn.textContent = `套用推荐下限 (PWM ${cal.recommended_min_pwm})`;
+    }
+    $("fan-cal-results").innerHTML = results.map((r) => {
+      const isRec = cal.recommended_min_pwm != null && r.pwm === cal.min_spin_pwm;
+      const cls = isRec ? "cal-chip rec" : (r.spinning ? "cal-chip" : "cal-chip stopped");
+      const rpmTxt = r.left_rpm != null && r.right_rpm != null ? `${r.left_rpm}/${r.right_rpm}` : `${r.max_rpm || 0}`;
+      return `<span class="${cls}">PWM ${r.pwm} → ${rpmTxt} RPM</span>`;
+    }).join("");
+  }
+
+  function renderBootMenu(bm) {
+    const card = $("dual-boot-card");
+    const entries = bm.entries || [];
+    if (!bm.multi_os || entries.length < 2) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const nextEntry = entries.find((e) => e.next);
+    const pill = $("boot-next-pill");
+    if (nextEntry) {
+      pill.className = "status-pill pill-warn";
+      pill.textContent = `下次启动: ${nextEntry.label} (${nextEntry.num})`;
+      $("btn-boot-clear").classList.remove("hidden");
+    } else {
+      pill.className = "status-pill pill-muted";
+      pill.textContent = "保持默认启动顺序";
+      $("btn-boot-clear").classList.add("hidden");
+    }
+    $("boot-entries-tbody").innerHTML = entries.map((e) => `
+      <tr>
+        <td class="mono">Boot${escapeHtml(e.num)}</td>
+        <td><strong>${escapeHtml(e.label)}</strong></td>
+        <td class="mono" style="font-size:11px;">${escapeHtml(e.efi_path || "—")}</td>
+        <td>
+          ${e.current ? '<span class="status-pill pill-ok">当前系统</span>' : ""}
+          ${e.next ? '<span class="status-pill pill-warn">下次启动</span>' : (!e.current ? '<span class="muted">可切换</span>' : "")}
+        </td>
+        <td class="text-right">
+          ${e.current ? '<span class="muted">—</span>' : `
+            <button type="button" class="btn btn-xs btn-secondary" data-boot-num="${escapeHtml(e.num)}" data-boot-label="${escapeHtml(e.label)}" data-boot-reboot="0">仅设下次</button>
+            <button type="button" class="btn btn-xs btn-primary" data-boot-num="${escapeHtml(e.num)}" data-boot-label="${escapeHtml(e.label)}" data-boot-reboot="1">重启进入</button>
+          `}
+        </td>
+      </tr>
+    `).join("");
+    const msgEl = $("boot-msg");
+    msgEl.textContent = bm.last_msg || "";
+    msgEl.className = `zram-msg ${bm.last_ok === false ? "err" : (bm.last_msg ? "ok" : "muted")}`;
   }
 
   function renderZramCard(st) {
@@ -1372,6 +1546,48 @@
     });
     $("act-fan-boost").addEventListener("click", toggleBoost);
     $("act-fan-boost-tab").addEventListener("click", toggleBoost);
+    $("act-fan-calibrate").addEventListener("click", () => {
+      if (!window.confirm("即将执行约 25 秒的 PWM–RPM 扫描（100→0），期间会短暂停转风扇，结束后自动恢复温控。确定开始？")) return;
+      sendAction({ action: "fan_calibrate" }, "已开始 PWM–RPM 实机标定");
+    });
+    $("btn-fan-cal-stop").addEventListener("click", () => sendAction({ action: "fan_calibrate_stop" }, "正在取消标定..."));
+    $("btn-apply-cal-rec").addEventListener("click", () => {
+      const rec = parseInt($("btn-apply-cal-rec").dataset.rec, 10);
+      if (!rec || !state.draftConfig) return;
+      $("fan-min-pwm").value = rec;
+      state.draftConfig.fan.min_pwm = rec;
+      setDirty(true);
+      readFormIntoDraft();
+      toast(`已填入推荐下限 PWM ${rec}，请点击「保存」生效`, "ok");
+    });
+
+    document.querySelectorAll("#fan-mode-seg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#fan-mode-seg .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        setDirty(true);
+        readFormIntoDraft();
+      });
+    });
+    const syncManualPwm = (src, dst) => {
+      $(src).addEventListener("input", () => {
+        $(dst).value = $(src).value;
+        setDirty(true);
+        readFormIntoDraft();
+      });
+    };
+    syncManualPwm("fan-manual-range", "fan-manual-pwm");
+    syncManualPwm("fan-manual-pwm", "fan-manual-range");
+
+    $("btn-boot-clear").addEventListener("click", () => sendAction({ action: "clear_bootnext" }, "已发送清除 BootNext 指令"));
+    $("boot-entries-tbody").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-boot-num]");
+      if (!btn) return;
+      const num = btn.dataset.bootNum;
+      const label = btn.dataset.bootLabel;
+      const doReboot = btn.dataset.bootReboot === "1";
+      if (doReboot && !window.confirm(`确定设定下次启动为「${label}」(Boot${num}) 并立即重启 NAS？`)) return;
+      sendAction({ action: "set_bootnext", boot_num: num, reboot: doReboot }, doReboot ? `正在重启进入 ${label}...` : `已设定下次启动 ${label}`);
+    });
 
     // 5-Bay click -> toggle drawer
     $("x1-bays").addEventListener("click", (e) => {
@@ -1404,11 +1620,12 @@
       "sb-enabled", "sb-all-breath", "sb-poll",
       "al-enabled", "al-hold-mode", "al-sec-lan", "al-countdown", "al-vbat",
       "fan-enabled", "fan-allow-zero", "fan-min-pwm", "fan-fallback-pwm", "fan-hyst", "fan-samples", "fan-poll",
+      "pe-base-w", "pe-awake-w", "pe-sleep-w", "pe-price",
       "ps-enabled", "ps-off-time", "ps-wake-time",
       "bz-overheat", "bz-cpu-c", "bz-hdd-c", "bz-quiet-night", "bz-crit-night", "bz-raid", "bz-reset", "bz-locate", "bz-poweroff", "bz-startup",
       "jw-enabled", "jw-storage", "jw-oom", "jw-svc", "jw-ssh", "jw-beep", "jw-ssh-beep", "jw-ssh-thr",
       "fn-enabled", "fn-storage", "fn-app", "fn-login", "fn-cpu", "fn-beep", "fn-login-thr", "fn-poll",
-      "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-rst-long",
+      "btn-pwr-short", "btn-pwr-debounce", "btn-pwr-long", "btn-pwr-dbl-act", "btn-pwr-dbl-win", "btn-rst-long",
     ];
     watchIds.forEach((id) => {
       $(id).addEventListener("input", () => { setDirty(true); readFormIntoDraft(); });

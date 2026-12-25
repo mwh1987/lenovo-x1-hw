@@ -1102,10 +1102,82 @@ html, body {
 .recent-alerts-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .diag-details { margin-top: 0; }
 
+/* Detailed Sensors, Energy & HDD Wake Culprit Tracker */
+.detail-sensor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ds-item {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sub);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ds-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.ds-sub { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); }
+.ds-val { font-family: var(--mono); font-size: 15px; font-weight: 700; color: var(--text); white-space: nowrap; }
+
+.energy-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.energy-kpi {
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sub);
+  border: 1px solid var(--border);
+}
+.energy-kpi span { display: block; font-size: 10.5px; color: var(--text-dim); }
+.energy-kpi strong { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.energy-param-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fan-manual-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sub);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fan-manual-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.fan-manual-box.disabled-slider #fan-manual-slider-row { opacity: 0.45; pointer-events: none; }
+
+.fan-cal-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sub);
+  border: 1px solid var(--accent-border);
+  margin-bottom: 10px;
+}
+.cal-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cal-chip {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.cal-chip.stopped { opacity: 0.65; color: var(--text-dim); }
+.cal-chip.rec { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-text); }
+
 /* Physical Buttons Compact Grid & Memory/zram Card */
 .zram-btn-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px 12px;
 }
 .zram-kpi-grid {
@@ -1352,7 +1424,7 @@ html, body {
 
 /* Responsive */
 @media (max-width: 980px) {
-  .kpi-grid, .meta-grid-4, .zram-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid, .meta-grid-4, .zram-kpi-grid, .energy-kpi-grid, .energy-param-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .zram-ctl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .zram-btn-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split-grid, .two-col, .fan-hero { grid-template-columns: 1fr; }
@@ -1370,7 +1442,7 @@ html, body {
   .tab { padding: 6px 6px; font-size: 11.5px; flex: 1 1 auto; text-align: center; }
   .zproc-bar-track { min-width: 46px; }
   .zram-procs-details .data-table td, .zram-procs-details .data-table th { padding: 7px 6px; font-size: 11.5px; }
-  .kpi-grid, .zram-kpi-grid, .zram-ctl-grid, .zram-btn-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches, .jw-params, .alert-strategy-bar { grid-template-columns: 1fr; }
+  .kpi-grid, .zram-kpi-grid, .zram-ctl-grid, .zram-btn-grid, .detail-sensor-grid, .energy-kpi-grid, .energy-param-grid, .form-row-2, .hw-meta-grid, .meta-grid-4, .fan-switches, .fan-params, .alert-switches, .jw-params, .alert-strategy-bar { grid-template-columns: 1fr; }
   .zswap-row { grid-template-columns: 1fr; gap: 4px; }
   .save-bar { width: calc(100% - 20px); justify-content: space-between; border-radius: 12px; }
 }

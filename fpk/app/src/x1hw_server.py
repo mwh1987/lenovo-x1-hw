@@ -29,6 +29,7 @@ if SCRIPT_DIR not in sys.path:
 
 from x1hw_executor import (
     BEEP_PRESETS,
+    BOOT_NUM_RE,
     DEFAULT_CONFIG,
     EXECUTOR_VERSION,
     FNOS_EVENT_LABELS,
@@ -54,6 +55,10 @@ ALLOWED_ACTIONS = {
     "led_test",
     "fan_boost",
     "fan_boost_stop",
+    "fan_calibrate",
+    "fan_calibrate_stop",
+    "set_bootnext",
+    "clear_bootnext",
     "test_wakealarm",
     "clear_wakealarm",
     "arm_next_wakealarm",
@@ -334,6 +339,13 @@ def make_handler(data_dir, static_dir=None, gateway_prefix="", gateway_mode=Fals
                     payload["seconds"] = max(3, min(30, int(body.get("seconds", 5))))
                 elif act == "fan_boost":
                     payload["seconds"] = max(5, min(120, int(body.get("seconds", 30))))
+                elif act == "set_bootnext":
+                    bn = str(body.get("boot_num") or "").strip().upper()
+                    if not BOOT_NUM_RE.match(bn):
+                        self.send_json(400, {"ok": False, "error": "invalid boot_num"})
+                        return
+                    payload["boot_num"] = bn
+                    payload["reboot"] = bool(body.get("reboot", False))
                 elif act == "beep":
                     if body.get("freq_hz") is not None:
                         try:

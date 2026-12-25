@@ -166,6 +166,19 @@ try:
     code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "zram_apply", "enabled": True, "size_mb": 1024, "algo": "bad;algo", "swappiness": 100}, headers={"X-Trim-Isadmin": "true"})
     assert code == 400
 
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "fan_calibrate"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["action"] == "fan_calibrate"
+
+    code, _, _ = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "set_bootnext", "boot_num": "ZZZZ"}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 400
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/action", {"action": "set_bootnext", "boot_num": "0005", "reboot": False}, headers={"X-Trim-Isadmin": "true"})
+    assert code == 200 and json.loads(raw)["queued"]["boot_num"] == "0005"
+
+    code, _, raw = req("POST", "/app/lenovo-x1-hw/api/config", {"fan": {"manual_enabled": True, "manual_pwm": 10}, "buttons": {"power_double_action": "toggle_fan_mode", "power_double_window_sec": 0.45}, "power_estimate": {"base_overhead_w": 7.5, "price_per_kwh": 0.6}}, headers={"X-Trim-Isadmin": "true"})
+    dc = json.loads(raw)["config"]
+    assert code == 200 and dc["fan"]["manual_enabled"] is True and dc["fan"]["manual_pwm"] == 20 and dc["buttons"]["power_double_action"] == "toggle_fan_mode" and dc["power_estimate"]["base_overhead_w"] == 7.5, dc
+
     code, _, raw = req("POST", "/app/lenovo-x1-hw/api/reset-defaults", {}, headers={"X-Trim-Isadmin": "true"})
     assert code == 200 and json.loads(raw)["config"]["fan"]["min_pwm"] == 65
     print("    Unix Socket Gateway API smoke test OK")

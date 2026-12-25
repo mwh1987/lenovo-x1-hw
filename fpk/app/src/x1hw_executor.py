@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.7.0
+Version: 1.8.0
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.7.0"
+EXECUTOR_VERSION = "1.8.0"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -63,6 +63,10 @@ LOGIND_DROPIN = "/etc/systemd/logind.conf.d/lenovo-x1-power.conf"
 STATUS_DIR = "/var/lib/lenovo-x1-hw"
 STATUS_PATH = os.path.join(STATUS_DIR, "status.json")
 RUN_STATUS_PATH = "/run/lenovo-x1-hw.json"
+ENERGY_STATE_PATH = os.path.join(STATUS_DIR, "energy.json")
+FAN_CALIBRATION_STEPS = (100, 80, 60, 45, 35, 25, 20, 0)
+POWER_DOUBLE_ACTIONS = ("clear_alerts", "toggle_fan_mode", "toggle_leds", "none")
+BOOT_NUM_RE = re.compile(r"^[0-9A-Fa-f]{4}$")
 
 MAX_JSON_BYTES = 65536
 
@@ -77,6 +81,8 @@ DEFAULT_CONFIG = {
         "power_short_max_sec": 1.5,
         "power_long_sec": 2.5,
         "power_debounce_sec": 1.8,
+        "power_double_action": "clear_alerts",
+        "power_double_window_sec": 0.55,
         "reset_long_sec": 5.0,
     },
     "standby": {
@@ -88,6 +94,8 @@ DEFAULT_CONFIG = {
     },
     "fan": {
         "enabled": True,
+        "manual_enabled": False,
+        "manual_pwm": 65,
         "poll_interval_sec": 10.0,
         "min_pwm": 65,
         "fallback_pwm": 100,
@@ -96,6 +104,12 @@ DEFAULT_CONFIG = {
         "cpu_avg_samples": 3,
         "hdd_curve": [[32, 65], [44, 100], [45, 110], [50, 150], [55, 200], [58, 255]],
         "cpu_curve": [[45, 65], [54, 100], [55, 110], [65, 150], [75, 200], [82, 255]],
+    },
+    "power_estimate": {
+        "base_overhead_w": 6.0,
+        "hdd_awake_w": 5.0,
+        "hdd_sleep_w": 0.7,
+        "price_per_kwh": 0.55,
     },
     "power_schedule": {
         "enabled": False,
@@ -254,7 +268,7 @@ FAN_TACH_REGS = ((0x19, 0x0E), (0x1A, 0x0F))
 RTC_WAKEALARM_PATH = "/sys/class/rtc/rtc0/wakealarm"
 RTC_PROC_PATH = "/proc/driver/rtc"
 VBAT_LOW_V = 2.70
-SLOW_INFO_INTERVAL = 30.0  # WOL / disk_idle / xunlei check cache
+SLOW_INFO_INTERVAL = 30.0  # WOL / disk_idle / zram / boot_menu cache
 
 BEEP_PRESETS = {
     "short": [(1200, 90, 0)],
@@ -363,9 +377,12 @@ def sanitize_config(raw):
             cfg["buttons"]["power_short_max_sec"] = max(0.3, min(2.0, float(bt.get("power_short_max_sec", 1.5))))
             cfg["buttons"]["power_long_sec"] = max(1.8, min(3.5, float(bt.get("power_long_sec", 2.5))))
             cfg["buttons"]["power_debounce_sec"] = max(0.5, min(5.0, float(bt.get("power_debounce_sec", 1.8))))
+            cfg["buttons"]["power_double_window_sec"] = max(0.30, min(1.00, float(bt.get("power_double_window_sec", 0.55))))
             cfg["buttons"]["reset_long_sec"] = max(2.0, min(15.0, float(bt.get("reset_long_sec", 5.0))))
         except (TypeError, ValueError):
             pass
+        dba = str(bt.get("power_double_action") or "clear_alerts")
+        cfg["buttons"]["power_double_action"] = dba if dba in POWER_DOUBLE_ACTIONS else "clear_alerts"
 
     if isinstance(raw.get("standby"), dict):
         sb = raw["standby"]
@@ -383,9 +400,12 @@ def sanitize_config(raw):
     if isinstance(raw.get("fan"), dict):
         fn = raw["fan"]
         cfg["fan"]["enabled"] = bool(fn.get("enabled", True))
+        cfg["fan"]["manual_enabled"] = bool(fn.get("manual_enabled", False))
         allow_zero = bool(fn.get("allow_zero_rpm", False))
         cfg["fan"]["allow_zero_rpm"] = allow_zero
         try:
+            raw_man = int(fn.get("manual_pwm", 65))
+            cfg["fan"]["manual_pwm"] = 0 if raw_man <= 0 else max(MIN_NONZERO_PWM, min(255, raw_man))
             cfg["fan"]["poll_interval_sec"] = max(3.0, min(60.0, float(fn.get("poll_interval_sec", 10.0))))
             raw_min = int(fn.get("min_pwm", 65))
             cfg["fan"]["min_pwm"] = 0 if (allow_zero and raw_min < MIN_NONZERO_PWM) else max(MIN_NONZERO_PWM, min(255, raw_min))
@@ -396,6 +416,16 @@ def sanitize_config(raw):
             pass
         cfg["fan"]["hdd_curve"] = sanitize_curve(fn.get("hdd_curve"), DEFAULT_CONFIG["fan"]["hdd_curve"], allow_zero=allow_zero)
         cfg["fan"]["cpu_curve"] = sanitize_curve(fn.get("cpu_curve"), DEFAULT_CONFIG["fan"]["cpu_curve"], allow_zero=allow_zero)
+
+    if isinstance(raw.get("power_estimate"), dict):
+        pe = raw["power_estimate"]
+        try:
+            cfg["power_estimate"]["base_overhead_w"] = round(max(0.0, min(50.0, float(pe.get("base_overhead_w", 6.0)))), 1)
+            cfg["power_estimate"]["hdd_awake_w"] = round(max(0.0, min(20.0, float(pe.get("hdd_awake_w", 5.0)))), 1)
+            cfg["power_estimate"]["hdd_sleep_w"] = round(max(0.0, min(5.0, float(pe.get("hdd_sleep_w", 0.7)))), 1)
+            cfg["power_estimate"]["price_per_kwh"] = round(max(0.0, min(5.0, float(pe.get("price_per_kwh", 0.55)))), 2)
+        except (TypeError, ValueError):
+            pass
 
     if isinstance(raw.get("power_schedule"), dict):
         ps = raw["power_schedule"]
@@ -1818,10 +1848,19 @@ def compute_next_wake_epoch(now_dt, wake_str, weekdays):
     return None, None
 
 
+def read_net_speed_mbps(ifname):
+    raw = _read_text_quiet(f"/sys/class/net/{ifname}/speed").strip()
+    try:
+        sp = int(raw)
+        return sp if sp > 0 else None
+    except ValueError:
+        return None
+
+
 def read_wol_status():
     res = []
     for ifname in physical_wired_ifaces():
-        entry = {"iface": ifname, "mac": "", "carrier": False, "wakeup": "", "wol": ""}
+        entry = {"iface": ifname, "mac": "", "carrier": False, "speed_mbps": None, "wakeup": "", "wol": ""}
         for key, path in (
             ("mac", f"/sys/class/net/{ifname}/address"),
             ("wakeup", f"/sys/class/net/{ifname}/device/power/wakeup"),
@@ -1836,6 +1875,8 @@ def read_wol_status():
                 entry["carrier"] = (f.read().strip() == "1")
         except OSError:
             pass
+        if entry["carrier"]:
+            entry["speed_mbps"] = read_net_speed_mbps(ifname)
         if shutil.which("ethtool"):
             try:
                 out = subprocess.check_output(["ethtool", ifname], text=True, stderr=subprocess.DEVNULL, timeout=3)
@@ -1848,6 +1889,319 @@ def read_wol_status():
                 pass
         res.append(entry)
     return res
+
+
+def read_detailed_sensors():
+    """Read fine-grained Core 0/1 temp & freq, iGPU (i915) temp & freq, and board (acpitz) temp."""
+    out = {"package_c": None, "board_c": None, "cores": [], "gpu": {"temp_c": None, "cur_mhz": None, "act_mhz": None, "max_mhz": None}}
+    core_temps = {}
+    for hdir in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        name = _read_text_quiet(os.path.join(hdir, "name")).strip().lower()
+        if name == "acpitz":
+            v = _read_int_quiet(os.path.join(hdir, "temp1_input"))
+            if v is not None:
+                out["board_c"] = round(v / 1000.0, 1)
+        elif name == "i915":
+            v = _read_int_quiet(os.path.join(hdir, "temp1_input"))
+            if v is not None:
+                out["gpu"]["temp_c"] = round(v / 1000.0, 1)
+        elif name == "coretemp":
+            for inp_p in sorted(glob.glob(os.path.join(hdir, "temp*_input"))):
+                lbl_p = inp_p.replace("_input", "_label")
+                lbl = _read_text_quiet(lbl_p).strip()
+                v = _read_int_quiet(inp_p)
+                if v is None:
+                    continue
+                deg = round(v / 1000.0, 1)
+                if lbl.startswith("Package"):
+                    out["package_c"] = deg
+                else:
+                    m = re.match(r"Core\s+(\d+)", lbl)
+                    if m:
+                        core_temps[int(m.group(1))] = deg
+    if out["board_c"] is None:
+        v = _read_int_quiet("/sys/class/thermal/thermal_zone0/temp")
+        if v is not None and _read_text_quiet("/sys/class/thermal/thermal_zone0/type").strip() == "acpitz":
+            out["board_c"] = round(v / 1000.0, 1)
+    # Pair cores with cpufreq scaling_cur_freq
+    cpu_freqs = {}
+    for p in sorted(glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq")):
+        m = re.search(r"/cpu(\d+)/", p)
+        v = _read_int_quiet(p)
+        if m and v is not None:
+            cpu_freqs[int(m.group(1))] = int(round(v / 1000.0))
+    for cid in sorted(set(core_temps) | set(cpu_freqs)):
+        out["cores"].append({"id": cid, "temp_c": core_temps.get(cid), "freq_mhz": cpu_freqs.get(cid)})
+    # Intel i915 GT freqs (card0 / card1)
+    for cdir in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
+        cur_p = os.path.join(cdir, "gt_cur_freq_mhz")
+        if os.path.isfile(cur_p):
+            out["gpu"]["cur_mhz"] = _read_int_quiet(cur_p)
+            out["gpu"]["act_mhz"] = _read_int_quiet(os.path.join(cdir, "gt_act_freq_mhz"))
+            out["gpu"]["max_mhz"] = _read_int_quiet(os.path.join(cdir, "gt_max_freq_mhz"))
+            break
+    return out
+
+
+def parse_efibootmgr(text):
+    """Parse `efibootmgr -v` output -> real OS boot entries (deduplicating fallback UEFI OS)."""
+    boot_current = ""
+    boot_next = ""
+    raw_entries = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("BootCurrent:"):
+            val = s.split(":", 1)[1].strip()
+            if BOOT_NUM_RE.match(val):
+                boot_current = val.upper()
+        elif s.startswith("BootNext:"):
+            val = s.split(":", 1)[1].strip()
+            if BOOT_NUM_RE.match(val):
+                boot_next = val.upper()
+        else:
+            m = re.match(r"^Boot([0-9A-Fa-f]{4})(\*?)\s+(.+)$", s)
+            if not m:
+                continue
+            num = m.group(1).upper()
+            rest = m.group(3)
+            if "\t" in rest:
+                label, desc = rest.split("\t", 1)
+            else:
+                parts = re.split(r"\s{2,}", rest, maxsplit=1)
+                label = parts[0]
+                desc = parts[1] if len(parts) > 1 else ""
+            label = label.strip()
+            desc = desc.strip()
+            desc_u = desc.upper()
+            # Filter out PXE / HTTP / VenHw-only firmware entries
+            if "PXE" in label.upper() or "HTTP" in label.upper() or "PXE" in desc_u:
+                continue
+            if "HD(" not in desc_u or "FILE(" not in desc_u:
+                continue
+            m_hd = re.search(r"HD\([^)]+\)", desc, re.IGNORECASE)
+            hd_sig = m_hd.group(0).upper() if m_hd else ""
+            m_file = re.search(r"File\(([^)]+)\)", desc, re.IGNORECASE)
+            efi_path = m_file.group(1) if m_file else ""
+            raw_entries.append({
+                "num": num,
+                "label": label or f"Boot{num}",
+                "efi_path": efi_path,
+                "hd_sig": hd_sig,
+                "is_fallback": ("\\EFI\\BOOT\\BOOTX64.EFI" in efi_path.upper()) or label.upper() == "UEFI OS",
+            })
+    named_hds = {e["hd_sig"] for e in raw_entries if not e["is_fallback"] and e["hd_sig"]}
+    entries = []
+    for e in raw_entries:
+        if e["is_fallback"] and e["hd_sig"] in named_hds:
+            continue
+        entries.append({
+            "num": e["num"],
+            "label": e["label"],
+            "efi_path": e["efi_path"],
+            "current": (e["num"] == boot_current),
+            "next": (e["num"] == boot_next),
+        })
+    return {
+        "supported": bool(entries),
+        "multi_os": len(entries) >= 2,
+        "boot_current": boot_current,
+        "boot_next": boot_next,
+        "entries": entries,
+    }
+
+
+def read_efibootmgr_info():
+    ebm = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
+    if not os.path.isfile(ebm):
+        return {"supported": False, "multi_os": False, "boot_current": "", "boot_next": "", "entries": []}
+    try:
+        out = subprocess.check_output([ebm, "-v"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return parse_efibootmgr(out)
+    except Exception:
+        return {"supported": False, "multi_os": False, "boot_current": "", "boot_next": "", "entries": []}
+
+
+def apply_bootnext(boot_num, reboot=False):
+    bn = str(boot_num or "").strip().upper()
+    if not BOOT_NUM_RE.match(bn):
+        return False, "无效的引导项编号"
+    info = read_efibootmgr_info()
+    target = next((e for e in info["entries"] if e["num"] == bn), None)
+    if not target:
+        return False, f"引导项 Boot{bn} 不在可切换的系统列表中"
+    ebm = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
+    try:
+        subprocess.check_call([ebm, "-n", bn], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+    except Exception as e:
+        return False, f"设置 BootNext 失败: {e}"
+    verify = read_efibootmgr_info()
+    if verify["boot_next"] != bn:
+        return False, f"校验 BootNext 失败（期望 {bn}，实际 {verify['boot_next'] or '无'}）"
+    if reboot:
+        def _delayed_reboot():
+            time.sleep(1.5)
+            os.sync()
+            subprocess.Popen(["systemctl", "reboot"])
+        threading.Thread(target=_delayed_reboot, daemon=True).start()
+        return True, f"已设定下次启动 {target['label']} (Boot{bn})，即将重启..."
+    return True, f"已设定下次启动 {target['label']} (Boot{bn})，下次重启自动生效"
+
+
+def clear_bootnext():
+    ebm = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
+    try:
+        res = subprocess.run([ebm, "-N"], capture_output=True, text=True, timeout=8)
+        if res.returncode == 0 and not read_efibootmgr_info()["boot_next"]:
+            return True, "已清除 BootNext（恢复默认引导顺序）"
+    except Exception:
+        pass
+    # Fallback for efibootmgr 17 bug ("Boot entry 0001 does not exist", rc=17)
+    efivar = "/sys/firmware/efi/efivars/BootNext-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    try:
+        if os.path.exists(efivar):
+            chattr = shutil.which("chattr") or "/usr/bin/chattr"
+            if os.path.isfile(chattr):
+                subprocess.run([chattr, "-i", efivar], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            os.remove(efivar)
+        if not read_efibootmgr_info()["boot_next"]:
+            return True, "已清除 BootNext（恢复默认引导顺序）"
+        return False, "清除 BootNext 后校验仍存在"
+    except Exception as e:
+        return False, f"清除 BootNext 失败: {e}"
+
+
+def snapshot_proc_io():
+    """Lightweight snapshot of per-process read_bytes + write_bytes for HDD wake culprit diffing."""
+    snap = {}
+    my_pid = os.getpid()
+    for io_path in glob.glob("/proc/[0-9]*/io"):
+        pid_s = io_path.split("/")[2]
+        if not pid_s.isdigit():
+            continue
+        pid = int(pid_s)
+        if pid == my_pid:
+            continue
+        raw = _read_text_quiet(io_path)
+        if not raw:
+            continue
+        rb = wb = 0
+        for line in raw.splitlines():
+            if line.startswith("read_bytes:"):
+                try:
+                    rb = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("write_bytes:"):
+                try:
+                    wb = int(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+        if rb > 0 or wb > 0:
+            name = _read_text_quiet(f"/proc/{pid}/comm").strip() or pid_s
+            snap[pid] = (name, rb, wb)
+    return snap
+
+
+def compute_proc_io_delta(prev_snap, cur_snap, limit=5):
+    """Diff two proc I/O snapshots and return top processes causing real disk I/O."""
+    items = []
+    for pid, (name, rb, wb) in (cur_snap or {}).items():
+        if pid not in (prev_snap or {}):
+            continue
+        _, prb, pwb = prev_snap[pid]
+        dr = max(0, rb - prb)
+        dw = max(0, wb - pwb)
+        tot = dr + dw
+        if tot >= 4096:
+            items.append((tot, pid, name, round(dr / 1024.0, 1), round(dw / 1024.0, 1)))
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [
+        {"pid": pid, "name": name, "read_kb": rk, "write_kb": wk}
+        for _, pid, name, rk, wk in items[:limit]
+    ]
+
+
+def compute_calibration_summary(results):
+    """Return (min_spin_pwm, recommended_min_pwm) from calibration points."""
+    spinning_pwms = sorted(int(r["pwm"]) for r in (results or []) if r.get("pwm", 0) > 0 and r.get("spinning"))
+    if not spinning_pwms:
+        return None, None
+    min_spin = spinning_pwms[0]
+    rec = min(255, max(MIN_NONZERO_PWM, min_spin + 5))
+    return min_spin, rec
+
+
+def compute_energy_metrics(est_cfg, pkg_w, awake_hdd_cnt, sleep_hdd_cnt, total_sec, sleep_sec, pkg_wh, est_wh, since_str):
+    base_w = float(est_cfg.get("base_overhead_w", 6.0))
+    awake_w = float(est_cfg.get("hdd_awake_w", 5.0))
+    sleep_w = float(est_cfg.get("hdd_sleep_w", 0.7))
+    price = float(est_cfg.get("price_per_kwh", 0.55))
+    cur_pkg = float(pkg_w) if pkg_w is not None else 0.0
+    est_now_w = round(cur_pkg + base_w + awake_hdd_cnt * awake_w + sleep_hdd_cnt * sleep_w, 2)
+    if total_sec > 0:
+        est_avg_w = round((est_wh * 3600.0) / total_sec, 2)
+        sleep_pct = round((sleep_sec / total_sec) * 100.0, 1) if (awake_hdd_cnt + sleep_hdd_cnt) > 0 else None
+    else:
+        est_avg_w = est_now_w
+        sleep_pct = None
+    est_month_kwh = round((est_avg_w * 24.0 * 30.0) / 1000.0, 2)
+    est_month_cost = round(est_month_kwh * price, 2)
+    return {
+        "est_now_w": est_now_w,
+        "est_avg_w": est_avg_w,
+        "est_month_kwh": est_month_kwh,
+        "est_month_cost": est_month_cost,
+        "pkg_wh": round(pkg_wh, 4),
+        "est_wh": round(est_wh, 3),
+        "hdd_sleep_pct": sleep_pct,
+        "tracked_sec": int(round(total_sec)),
+        "since": since_str or "",
+        "awake_hdd_cnt": int(awake_hdd_cnt),
+        "sleep_hdd_cnt": int(sleep_hdd_cnt),
+    }
+
+
+def load_energy_buckets():
+    try:
+        with open(ENERGY_STATE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("buckets"), list):
+            cutoff = int(time.time() // 300) - 288
+            cleaned = [b for b in data["buckets"] if isinstance(b, list) and len(b) == 5 and b[0] >= cutoff]
+            return cleaned, str(data.get("since") or "")
+    except (OSError, ValueError, TypeError):
+        pass
+    return [], datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def save_energy_buckets(buckets, since_str):
+    try:
+        os.makedirs(os.path.dirname(ENERGY_STATE_PATH), exist_ok=True)
+        tmp = ENERGY_STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "since": since_str, "buckets": list(buckets)}, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, ENERGY_STATE_PATH)
+    except OSError:
+        pass
+
+
+def read_hdd_rw_per_dev(hdd_devs):
+    """Read per-HDD (ops, sectors) from /proc/diskstats (zero wake)."""
+    out = {}
+    if not hdd_devs:
+        return out
+    try:
+        with open("/proc/diskstats", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 10 and parts[2] in hdd_devs:
+                    ops = int(parts[3]) + int(parts[7])
+                    sectors = int(parts[5]) + int(parts[9])
+                    out[parts[2]] = (ops, sectors)
+    except (OSError, ValueError):
+        pass
+    return out
 
 
 def read_fnos_disk_sleep_config():
@@ -1871,31 +2225,9 @@ def read_fnos_disk_sleep_config():
     return cfg
 
 
-def is_xunlei_running():
-    for path in glob.glob("/proc/[0-9]*/comm"):
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                if "xunlei-pan-cli" in f.read():
-                    return True
-        except OSError:
-            continue
-    return False
-
-
 def read_hdd_rw_counter(hdd_devs):
     """Read cumulative read+write I/O count for HDDs from /proc/diskstats (zero wake)."""
-    total = 0
-    if not hdd_devs:
-        return 0
-    try:
-        with open("/proc/diskstats", "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) >= 8 and parts[2] in hdd_devs:
-                    total += int(parts[3]) + int(parts[7])
-    except (OSError, ValueError):
-        pass
-    return total
+    return sum(v[0] for v in read_hdd_rw_per_dev(hdd_devs).values())
 
 
 def read_cpu_temp_c():
@@ -2330,6 +2662,31 @@ def main():
             z_busy_snap = zram_busy
             z_msg_snap = zram_last_msg
             z_ok_snap = zram_last_ok
+        with fan_cal_lock:
+            fcal_snap = dict(fan_cal_state)
+            fcal_snap["results"] = list(fan_cal_state["results"])
+        with energy_lock:
+            e_tot = sum(b[1] for b in energy_buckets)
+            e_slp = sum(b[2] for b in energy_buckets)
+            e_pwh = sum(b[3] for b in energy_buckets)
+            e_ewh = sum(b[4] for b in energy_buckets)
+            e_since = energy_since
+        hdd_total_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd"))
+        hdd_sleep_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd") and m.get("dev") in sleeping_devs)
+        hdd_awake_cnt = max(0, hdd_total_cnt - hdd_sleep_cnt)
+        energy_snap = compute_energy_metrics(
+            cfg.get("power_estimate", {}),
+            cached_rapl.get("package_w"),
+            hdd_awake_cnt,
+            hdd_sleep_cnt,
+            e_tot,
+            e_slp,
+            e_pwh,
+            e_ewh,
+            e_since,
+        )
+        lan_speeds = [w["speed_mbps"] for w in cached_wol if w.get("carrier") and w.get("speed_mbps")]
+        lan_speed_mbps = max(lan_speeds) if lan_speeds else None
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": False,
@@ -2418,20 +2775,48 @@ def main():
     last_slow_poll = 0.0
     cached_wol = []
     cached_fnos_sleep = read_fnos_disk_sleep_config()
-    cached_xunlei = False
     cached_voltages = {}
     cached_rapl = {}
+    cached_detailed_sensors = read_detailed_sensors()
     cached_cpu_mhz = None
     cached_rtc = read_rtc_info()
+    cached_boot = read_efibootmgr_info()
+    boot_last_msg = ""
+    boot_last_ok = True
     cached_zram = read_zram_status()
     zram_op_lock = threading.Lock()
     zram_busy = False
     zram_last_msg = ""
     zram_last_ok = True
     prev_hdd_rw = None
+    prev_hdd_dev_rw = {}
+    prev_proc_io = {}
+    wake_events = collections.deque(maxlen=20)
     last_hdd_io_ts = time.monotonic()
     last_overheat_beep_ts = -999.0
     last_poweroff_date = None
+
+    # 24h rolling energy & HDD sleep-rate buckets (288 x 5-min buckets)
+    energy_lock = threading.Lock()
+    loaded_buckets, loaded_since = load_energy_buckets()
+    energy_buckets = collections.deque(loaded_buckets, maxlen=288)
+    energy_since = loaded_since or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    last_energy_mono = time.monotonic()
+    last_energy_save_mono = time.monotonic()
+
+    # Fan PWM-RPM calibration state (background daemon thread)
+    fan_cal_lock = threading.Lock()
+    fan_cal_cancel = threading.Event()
+    fan_cal_state = {
+        "active": False,
+        "step": 0,
+        "total": len(FAN_CALIBRATION_STEPS),
+        "current_pwm": None,
+        "results": [],
+        "min_spin_pwm": None,
+        "recommended_min_pwm": None,
+        "msg": "",
+    }
 
     if cfg["buzzer"].get("startup_beep", False):
         beep_async("short")
@@ -2558,6 +2943,8 @@ def main():
 
     pwr_press_ts = None
     pwr_long_fired = False
+    pwr_pending_single_at = None
+    pwr_last_click_release_ts = -100.0
     pwr_last_toggle_ts = -100.0
     rst_press_ts = None
     rst_long_fired = False
@@ -2647,6 +3034,31 @@ def main():
             z_busy_snap = zram_busy
             z_msg_snap = zram_last_msg
             z_ok_snap = zram_last_ok
+        with fan_cal_lock:
+            fcal_snap = dict(fan_cal_state)
+            fcal_snap["results"] = list(fan_cal_state["results"])
+        with energy_lock:
+            e_tot = sum(b[1] for b in energy_buckets)
+            e_slp = sum(b[2] for b in energy_buckets)
+            e_pwh = sum(b[3] for b in energy_buckets)
+            e_ewh = sum(b[4] for b in energy_buckets)
+            e_since = energy_since
+        hdd_total_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd"))
+        hdd_sleep_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd") and m.get("dev") in sleeping_devs)
+        hdd_awake_cnt = max(0, hdd_total_cnt - hdd_sleep_cnt)
+        energy_snap = compute_energy_metrics(
+            cfg.get("power_estimate", {}),
+            cached_rapl.get("package_w"),
+            hdd_awake_cnt,
+            hdd_sleep_cnt,
+            e_tot,
+            e_slp,
+            e_pwh,
+            e_ewh,
+            e_since,
+        )
+        lan_speeds = [w["speed_mbps"] for w in cached_wol if w.get("carrier") and w.get("speed_mbps")]
+        lan_speed_mbps = max(lan_speeds) if lan_speeds else None
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -2695,6 +3107,7 @@ def main():
                 "recent_matches": [r for r in rec if r["source"] == "fnos_events"],
             },
             "lan_ok": lan_ok,
+            "lan_speed_mbps": lan_speed_mbps,
             "disk_states": {str(k): v for k, v in disk_states.items()},
             "disks": disk_meta,
             "sleeping_disks": sorted(sleeping_devs),
@@ -2703,10 +3116,13 @@ def main():
             "cpu_c": None if cpu_t is None else round(cpu_t, 1),
             "cpu_avg_c": None if cpu_avg is None else round(cpu_avg, 1),
             "cpu_freq_mhz": cached_cpu_mhz,
+            "detailed_sensors": cached_detailed_sensors,
             "voltages": cached_voltages,
             "rapl": cached_rapl,
+            "energy": energy_snap,
             "rtc": cached_rtc,
             "wol": cached_wol,
+            "boot_menu": {**cached_boot, "last_msg": boot_last_msg, "last_ok": boot_last_ok},
             "next_wake_at": next_wake_str,
             "next_wake_epoch": next_wake_epoch,
             "standby_diag": {
@@ -2714,10 +3130,12 @@ def main():
                 "disk_idle_ext_min": cached_fnos_sleep.get("external_min"),
                 "wakeup_mode": cached_fnos_sleep.get("wakeup_mode"),
                 "hdd_idle_sec": hdd_idle_sec,
-                "xunlei_running": cached_xunlei,
+                "wake_events": list(wake_events),
             },
             "zram": {**cached_zram, "busy": z_busy_snap, "last_msg": z_msg_snap, "last_ok": z_ok_snap},
             "fan_control_active": (cfg["fan"]["enabled"] and not it87_conflict),
+            "fan_manual_active": (cfg["fan"]["enabled"] and not it87_conflict and bool(cfg["fan"].get("manual_enabled", False))),
+            "fan_calibration": fcal_snap,
             "fan_sensor_fallback": sensor_fail_active,
             "fan_stall_boost": fan_stall_boost,
             "fan_boost_active": time.monotonic() < fan_boost_until,
@@ -2738,6 +3156,7 @@ def main():
         nonlocal cfg, last_cfg_mtime, cfg_src, cpu_samples, in_night, leds_enabled
         nonlocal last_action_id, locate_slot, locate_until, breath_preview_until, led_test_target, led_test_until, fan_boost_until
         nonlocal last_fan_poll, last_led_poll, cached_zram, zram_busy, zram_last_msg, zram_last_ok, alert_pending_publish
+        nonlocal cached_boot, boot_last_msg, boot_last_ok, cur_pwm
 
         if data_dir and os.path.isdir(data_dir):
             raw, mtime = safe_read_json(os.path.join(data_dir, "config.json"))
@@ -2807,6 +3226,110 @@ def main():
                         fan_boost_until = 0.0
                         last_fan_poll = 0.0
                         log("界面操作: 停止风扇临时全速")
+                    elif kind == "fan_calibrate":
+                        if it87_conflict:
+                            with fan_cal_lock:
+                                fan_cal_state["msg"] = "检测到内核 it87 模块已加载，无法执行标定"
+                        elif not cfg["fan"].get("enabled", True):
+                            with fan_cal_lock:
+                                fan_cal_state["msg"] = "请先开启「接管风扇控制」再执行标定"
+                        else:
+                            with fan_cal_lock:
+                                already = fan_cal_state["active"]
+                                if not already:
+                                    fan_cal_cancel.clear()
+                                    fan_cal_state.update({
+                                        "active": True,
+                                        "step": 0,
+                                        "total": len(FAN_CALIBRATION_STEPS),
+                                        "current_pwm": None,
+                                        "results": [],
+                                        "min_spin_pwm": None,
+                                        "recommended_min_pwm": None,
+                                        "msg": "正在执行 PWM–RPM 实机标定（约 25s，结束后自动恢复温控）...",
+                                    })
+                            if not already:
+                                def _run_fan_cal():
+                                    nonlocal cur_pwm, last_fan_poll, alert_pending_publish
+                                    res_list = []
+                                    log("风扇标定: 开始 PWM–RPM 扫描")
+                                    try:
+                                        for idx, pwm_v in enumerate(FAN_CALIBRATION_STEPS, 1):
+                                            if fan_cal_cancel.is_set() or not running:
+                                                break
+                                            with fan_cal_lock:
+                                                fan_cal_state["step"] = idx
+                                                fan_cal_state["current_pwm"] = pwm_v
+                                            ec_set_pwm(pwm_v)
+                                            cur_pwm = pwm_v
+                                            with alert_lock:
+                                                alert_pending_publish = True
+                                            wait_s = 3.5 if pwm_v == 0 else 2.8
+                                            deadline = time.monotonic() + wait_s
+                                            while time.monotonic() < deadline:
+                                                if fan_cal_cancel.is_set() or not running:
+                                                    break
+                                                time.sleep(0.2)
+                                            if fan_cal_cancel.is_set() or not running:
+                                                break
+                                            rpms = ec_read_rpms()
+                                            lr = rpms[0] if len(rpms) >= 1 else None
+                                            rr = rpms[1] if len(rpms) >= 2 else None
+                                            mx = max([r for r in (lr, rr) if r is not None], default=0)
+                                            res_list.append({
+                                                "pwm": pwm_v,
+                                                "left_rpm": lr,
+                                                "right_rpm": rr,
+                                                "max_rpm": mx,
+                                                "spinning": (mx > 0),
+                                            })
+                                            with fan_cal_lock:
+                                                fan_cal_state["results"] = list(res_list)
+                                            with alert_lock:
+                                                alert_pending_publish = True
+                                        min_sp, rec_min = compute_calibration_summary(res_list)
+                                        cancelled = fan_cal_cancel.is_set()
+                                        if cancelled:
+                                            msg = "风扇标定已取消，已恢复正常温控"
+                                        elif min_sp is not None:
+                                            msg = f"标定完成：最低稳转 PWM {min_sp}，建议静音下限 PWM {rec_min}（已恢复温控）"
+                                        else:
+                                            msg = "标定完成：未检测到转速反馈（已恢复安全转速）"
+                                        with fan_cal_lock:
+                                            fan_cal_state["min_spin_pwm"] = min_sp
+                                            fan_cal_state["recommended_min_pwm"] = rec_min
+                                            fan_cal_state["msg"] = msg
+                                        log(f"风扇标定: {msg}")
+                                    except Exception as e:
+                                        with fan_cal_lock:
+                                            fan_cal_state["msg"] = f"标定异常: {e}（已恢复安全转速）"
+                                        log(f"风扇标定异常: {e}")
+                                    finally:
+                                        try:
+                                            ec_set_pwm(cfg["fan"]["fallback_pwm"])
+                                        except OSError:
+                                            pass
+                                        cur_pwm = None
+                                        last_fan_poll = 0.0
+                                        with fan_cal_lock:
+                                            fan_cal_state["active"] = False
+                                            fan_cal_state["current_pwm"] = None
+                                        with alert_lock:
+                                            alert_pending_publish = True
+                                threading.Thread(target=_run_fan_cal, daemon=True).start()
+                    elif kind == "fan_calibrate_stop":
+                        fan_cal_cancel.set()
+                        log("界面操作: 取消风扇标定")
+                    elif kind == "set_bootnext":
+                        ok, msg = apply_bootnext(act.get("boot_num"), reboot=bool(act.get("reboot", False)))
+                        boot_last_ok, boot_last_msg = ok, msg
+                        cached_boot = read_efibootmgr_info()
+                        log(f"引导切换: {msg}")
+                    elif kind == "clear_bootnext":
+                        ok, msg = clear_bootnext()
+                        boot_last_ok, boot_last_msg = ok, msg
+                        cached_boot = read_efibootmgr_info()
+                        log(f"引导切换: {msg}")
                     elif kind == "test_wakealarm":
                         target_ep = int(time.time()) + 120
                         ok = set_rtc_wakealarm(target_ep)
@@ -2922,6 +3445,7 @@ def main():
     def compute_next_timeout(now):
         if (
             pwr_press_ts is not None
+            or pwr_pending_single_at is not None
             or rst_press_ts is not None
             or now < locate_until
             or now < led_test_until
@@ -3075,38 +3599,102 @@ def main():
         nonlocal overheat_active, overheat_streak, raid_degraded, prev_raid_degraded
         nonlocal last_countdown_beep_date, last_hdd_t, last_cpu_t, last_cpu_avg
         nonlocal cached_voltages, cached_rapl, cached_cpu_mhz, cached_rtc
-        nonlocal last_overheat_beep_ts, last_slow_poll, cached_wol, cached_fnos_sleep, cached_xunlei, cached_zram
-        nonlocal prev_hdd_rw, last_hdd_io_ts, last_poweroff_date
+        nonlocal last_overheat_beep_ts, last_slow_poll, cached_wol, cached_fnos_sleep, cached_zram
+        nonlocal cached_detailed_sensors, cached_boot, prev_hdd_rw, prev_hdd_dev_rw, prev_proc_io, last_hdd_io_ts, last_poweroff_date
+        nonlocal last_energy_mono, last_energy_save_mono
 
         cpu_t = read_cpu_temp_c()
         if cpu_t is not None:
             cpu_samples.append(cpu_t)
         cpu_avg = (sum(cpu_samples) / len(cpu_samples)) if cpu_samples else None
         temp_map = get_drivetemp_cached(now)
+        dev_to_slot = {m.get("dev"): slot for slot, m in disk_meta.items() if m.get("dev")}
         hdd_devs = {m.get("dev") for m in disk_meta.values() if m.get("is_hdd") and m.get("dev")}
         hdd_temps = [t for dev, t in temp_map.items() if dev in hdd_devs]
         hdd_t = max(hdd_temps) if hdd_temps else None
 
-        # Extended lightweight sensors (voltages, RAPL power, CPU freq, RTC)
+        # Extended lightweight sensors (voltages, RAPL power, detailed core/GPU/board, RTC)
         cached_voltages = ec_read_voltages()
         cached_rapl = rapl.sample()
         cached_cpu_mhz = read_cpu_freq_mhz()
+        cached_detailed_sensors = read_detailed_sensors()
         cached_rtc = read_rtc_info()
 
-        # HDD idle time tracking from /proc/diskstats (zero wake)
-        cur_rw = read_hdd_rw_counter(hdd_devs)
+        # HDD idle tracking + Wake culprit tracer (zero wake: /proc/diskstats + /proc/*/io delta)
+        cur_dev_rw = read_hdd_rw_per_dev(hdd_devs)
+        cur_rw = sum(v[0] for v in cur_dev_rw.values())
+        cur_proc_io = snapshot_proc_io() if hdd_devs else {}
         if prev_hdd_rw is None:
             prev_hdd_rw = cur_rw
+            prev_hdd_dev_rw = cur_dev_rw
+            prev_proc_io = cur_proc_io
             last_hdd_io_ts = now
-        elif cur_rw != prev_hdd_rw:
-            prev_hdd_rw = cur_rw
-            last_hdd_io_ts = now
+        else:
+            if cur_rw != prev_hdd_rw:
+                # Identify devs with sector increase since last quiet cycle (>= 20s idle or woke from standby)
+                idle_before = now - last_hdd_io_ts
+                changed_devs = []
+                for dev, (ops, secs) in cur_dev_rw.items():
+                    p_ops, p_secs = prev_hdd_dev_rw.get(dev, (ops, secs))
+                    if secs > p_secs:
+                        changed_devs.append((dev, round((secs - p_secs) * 0.5, 1)))
+                if changed_devs and (idle_before >= 20.0 or any(d in sleeping_devs for d, _ in changed_devs)):
+                    culprits = compute_proc_io_delta(prev_proc_io, cur_proc_io, limit=4)
+                    ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    for dev, rw_kb in changed_devs:
+                        slot_num = dev_to_slot.get(dev)
+                        wake_events.append({
+                            "time": ts_str,
+                            "dev": dev,
+                            "slot": slot_num,
+                            "kind": "wake",
+                            "rw_kb": rw_kb,
+                            "top_procs": culprits,
+                        })
+                    top_txt = ", ".join(f"{c['name']}({c['write_kb']:.0f}K写/{c['read_kb']:.0f}K读)" for c in culprits[:2]) or "内核/页缓存"
+                    log(f"HDD I/O 唤醒追踪: {[d for d,_ in changed_devs]} ← {top_txt}")
+                prev_hdd_rw = cur_rw
+                last_hdd_io_ts = now
+            prev_hdd_dev_rw = cur_dev_rw
+            prev_proc_io = cur_proc_io
+
+        # Energy & HDD sleep-rate rolling 24h accumulator (zero HDD write)
+        dt_e = max(0.0, min(60.0, now - last_energy_mono))
+        last_energy_mono = now
+        if dt_e > 0.0:
+            hdd_total_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd"))
+            hdd_sleep_cnt = sum(1 for m in disk_meta.values() if m.get("is_hdd") and m.get("dev") in sleeping_devs)
+            hdd_awake_cnt = max(0, hdd_total_cnt - hdd_sleep_cnt)
+            pe_cfg = cfg.get("power_estimate", {})
+            pkg_w_cur = float(cached_rapl.get("package_w") or 0.0)
+            est_w_cur = (
+                pkg_w_cur
+                + float(pe_cfg.get("base_overhead_w", 6.0))
+                + hdd_awake_cnt * float(pe_cfg.get("hdd_awake_w", 5.0))
+                + hdd_sleep_cnt * float(pe_cfg.get("hdd_sleep_w", 0.7))
+            )
+            bucket_id = int(time.time() // 300)
+            slp_dt = dt_e if (hdd_total_cnt > 0 and all_hdds_asleep) else 0.0
+            d_pwh = (pkg_w_cur * dt_e) / 3600.0
+            d_ewh = (est_w_cur * dt_e) / 3600.0
+            with energy_lock:
+                if energy_buckets and energy_buckets[-1][0] == bucket_id:
+                    b = energy_buckets[-1]
+                    b[1] += dt_e
+                    b[2] += slp_dt
+                    b[3] += d_pwh
+                    b[4] += d_ewh
+                else:
+                    energy_buckets.append([bucket_id, dt_e, slp_dt, d_pwh, d_ewh])
+                if (now - last_energy_save_mono) >= 1800.0:
+                    save_energy_buckets(energy_buckets, energy_since)
+                    last_energy_save_mono = now
 
         if last_slow_poll == 0.0 or (now - last_slow_poll) >= SLOW_INFO_INTERVAL:
             cached_wol = read_wol_status()
             cached_fnos_sleep = read_fnos_disk_sleep_config()
-            cached_xunlei = is_xunlei_running()
             cached_zram = read_zram_status()
+            cached_boot = read_efibootmgr_info()
             last_slow_poll = now
 
         fan_cfg = cfg["fan"]
@@ -3114,8 +3702,12 @@ def main():
         fan_fallback_pwm = fan_cfg["fallback_pwm"]
         fan_hyst = fan_cfg["hysteresis_c"]
         allow_zero = bool(fan_cfg.get("allow_zero_rpm", False))
+        manual_enabled = bool(fan_cfg.get("manual_enabled", False))
+        manual_pwm = int(fan_cfg.get("manual_pwm", 65))
+        with fan_cal_lock:
+            cal_active = fan_cal_state["active"]
 
-        if fan_cfg["enabled"] and not it87_conflict:
+        if fan_cfg["enabled"] and not it87_conflict and not cal_active:
             cpu_sensor_bad = (cpu_t is None)
             awake_hdd_sensor_bad = bool(hdd_slots) and (not all_hdds_asleep) and (hdd_t is None)
             cur_sensor_bad = cpu_sensor_bad or awake_hdd_sensor_bad
@@ -3136,10 +3728,12 @@ def main():
             else:
                 last_hdd_eff = None
 
-            if now < fan_boost_until:
+            if now < fan_boost_until or (manual_enabled and overheat_active):
                 target = 255
             elif sensor_fail_active:
                 target = fan_fallback_pwm
+            elif manual_enabled:
+                target = 0 if manual_pwm <= 0 else max(MIN_NONZERO_PWM, min(255, manual_pwm))
             else:
                 pwm_hdd = eval_curve(last_hdd_eff, fan_cfg["hdd_curve"])
                 pwm_cpu = eval_curve(last_cpu_eff, fan_cfg["cpu_curve"])
@@ -3169,7 +3763,7 @@ def main():
                     log(f"风扇 PWM 写入失败: {e}")
 
             last_rpms = ec_read_rpms()
-            min_active_check = max(MIN_NONZERO_PWM, fan_min_pwm) if not allow_zero else MIN_NONZERO_PWM
+            min_active_check = MIN_NONZERO_PWM if (manual_enabled or allow_zero) else max(MIN_NONZERO_PWM, fan_min_pwm)
             if (cur_pwm or 0) >= min_active_check and last_rpms and all(r == 0 for r in last_rpms):
                 fan_stall_count += 1
                 if fan_stall_count >= 2 and not fan_stall_boost:
@@ -3269,11 +3863,37 @@ def main():
         })
         publish_status(hdd_t=hdd_t, cpu_t=cpu_t, cpu_avg=cpu_avg)
 
+    def handle_power_double_click(now):
+        nonlocal leds_enabled, fan_boost_until, last_fan_poll
+        action = cfg["buttons"].get("power_double_action", "clear_alerts")
+        if action == "clear_alerts":
+            clear_all_latched()
+            beep_async("ok")
+            log("电源键双击: 已确认并清除所有锁存告警")
+        elif action == "toggle_fan_mode":
+            if time.monotonic() < fan_boost_until:
+                fan_boost_until = 0.0
+                last_fan_poll = 0.0
+                beep_async("ok")
+                log("电源键双击: 已恢复自动风扇温控")
+            else:
+                fan_boost_until = time.monotonic() + 300.0
+                last_fan_poll = 0.0
+                beep_async("double")
+                log("电源键双击: 已切换临时强冷模式（PWM 255 / 5 分钟）")
+        elif action == "toggle_leds":
+            leds_enabled = not leds_enabled
+            log(f"电源键双击: 切换指示灯 -> {'开' if leds_enabled else '关'}")
+            apply_leds(now)
+        publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
+
     def drain_power_events(now):
-        nonlocal pwr_press_ts, pwr_long_fired, pwr_last_toggle_ts, leds_enabled
+        nonlocal pwr_press_ts, pwr_long_fired, pwr_pending_single_at, pwr_last_click_release_ts, pwr_last_toggle_ts, leds_enabled
         if pwr_fd is None:
             return
         bt = cfg["buttons"]
+        dbl_action = bt.get("power_double_action", "clear_alerts")
+        dbl_win = float(bt.get("power_double_window_sec", 0.55))
         while True:
             try:
                 buf = os.read(pwr_fd, INPUT_EVENT_SIZE * 8)
@@ -3293,12 +3913,23 @@ def main():
                 elif value == 0:
                     if pwr_press_ts is not None and not pwr_long_fired:
                         held = now - pwr_press_ts
-                        if held < bt["power_short_max_sec"]:
-                            if (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
-                                leds_enabled = not leds_enabled
-                                pwr_last_toggle_ts = now
-                                log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
-                                apply_leds(now)
+                        if 0.04 <= held < bt["power_short_max_sec"]:
+                            if dbl_action == "none":
+                                if (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
+                                    leds_enabled = not leds_enabled
+                                    pwr_last_toggle_ts = now
+                                    log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
+                                    apply_leds(now)
+                            else:
+                                # Double-click window check with minimum gap to filter ACPI contact bounce
+                                gap = pwr_press_ts - pwr_last_click_release_ts
+                                if pwr_pending_single_at is not None and now <= pwr_pending_single_at and gap >= 0.08:
+                                    pwr_pending_single_at = None
+                                    pwr_last_toggle_ts = now
+                                    handle_power_double_click(now)
+                                elif (now - pwr_last_toggle_ts) >= bt["power_debounce_sec"]:
+                                    pwr_last_click_release_ts = now
+                                    pwr_pending_single_at = now + dbl_win
                     pwr_press_ts = None
                     pwr_long_fired = False
 
@@ -3327,12 +3958,37 @@ def main():
                 apply_leds(now)
                 publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
 
+            if pwr_pending_single_at is not None and now >= pwr_pending_single_at:
+                pwr_pending_single_at = None
+                pwr_last_toggle_ts = now
+                leds_enabled = not leds_enabled
+                log(f"电源键短按: 切换指示灯 -> {'开' if leds_enabled else '关'}")
+                apply_leds(now)
+                publish_status(hdd_t=last_hdd_t, cpu_t=last_cpu_t, cpu_avg=last_cpu_avg)
+
             if cfg["standby"]["enabled"] and (now - last_sb_poll >= cfg["standby"]["poll_interval_sec"]):
                 new_sleeping = poll_sleeping_hdds()
                 if new_sleeping != sleeping_devs:
+                    woke_devs = sorted(sleeping_devs - new_sleeping)
                     log(f"机械盘休眠状态变化: {sorted(sleeping_devs)} → {sorted(new_sleeping)}")
-                    if len(new_sleeping) < len(sleeping_devs):
+                    if woke_devs:
                         last_temp_poll = 0.0
+                        cur_io = snapshot_proc_io()
+                        culprits = compute_proc_io_delta(prev_proc_io, cur_io, limit=4)
+                        dev_to_slot = {m.get("dev"): s for s, m in disk_meta.items() if m.get("dev")}
+                        ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        for wdev in woke_devs:
+                            wake_events.append({
+                                "time": ts_str,
+                                "dev": wdev,
+                                "slot": dev_to_slot.get(wdev),
+                                "kind": "wake",
+                                "rw_kb": 0.0,
+                                "top_procs": culprits,
+                            })
+                        top_txt = ", ".join(f"{c['name']}({c['write_kb']:.0f}K写/{c['read_kb']:.0f}K读)" for c in culprits[:2]) or "硬件/系统唤醒"
+                        log(f"唤醒元凶追踪: {woke_devs} 离开 standby ← {top_txt}")
+                        prev_proc_io = cur_io
                     sleeping_devs = new_sleeping
                     cached_temp_map = {k: v for k, v in cached_temp_map.items() if k not in sleeping_devs}
                     last_led_poll = 0.0
@@ -3407,6 +4063,9 @@ def main():
             else:
                 time.sleep(timeout)
     finally:
+        fan_cal_cancel.set()
+        with energy_lock:
+            save_energy_buckets(energy_buckets, energy_since)
         journal_watcher.stop()
         fnos_watcher.stop()
         if pwr_fd is not None:

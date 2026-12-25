@@ -8,17 +8,17 @@
 
 ---
 
-## 界面预览（v1.7.0 实机数据 · 深色 / 浅色双主题）
+## 界面预览（v1.8.0 实机数据 · 深色 / 浅色双主题）
 
-| 总览面板 · 深色（实机仿真前面板 · 5 盘位热区 · 电压标尺 · RAPL 功耗） | 总览面板 · 浅色（自动跟随系统 / 手动切换） |
+| 总览面板 · 深色（仿真前面板 · 细化温频 · 估算电费 · 唤醒追踪） | 总览面板 · 浅色（自动跟随系统 / 手动切换） |
 | :---: | :---: |
 | ![总览面板（深色）](docs/screenshots/overview.png) | ![总览面板（浅色）](docs/screenshots/overview-light.png) |
 
-| 声光与告警（统一规则矩阵 · 按键与阈值 · 锁存告警） | 风扇温控（双风扇旋转 · 低至 PWM 20 · 曲线表折叠） |
+| 声光与告警（统一规则矩阵 · 按键双击消警 · 锁存告警） | 风扇温控（手动定速 · PWM–RPM 一键实机标定） |
 | :---: | :---: |
 | ![声光与告警](docs/screenshots/leds.png) | ![风扇温控](docs/screenshots/fan.png) |
 
-| 电源与唤醒（wakealarm · WOL · BIOS 唤醒提示） | 内存与系统（zram 压缩管理 · Top 10 Swap · 备份） |
+| 电源与唤醒（wakealarm · 1000M WOL · 双系统 BootNext） | 内存与系统（zram 压缩管理 · Top 10 Swap · 备份） |
 | :---: | :---: |
 | ![电源与唤醒](docs/screenshots/power.png) | ![内存与系统](docs/screenshots/system.png) |
 
@@ -28,7 +28,7 @@
 
 ## 用户安装说明（发给同款 X1 用户）
 
-1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.7.0_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
+1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.8.0_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
 2. 打开飞牛 **应用中心 → 手动安装**，上传该 `.fpk`。
 3. 安装时飞牛会提示「第三方未签名应用」及「高权限（root）运行」确认，点击继续即可（应用会在安装前自动校验 `IT8613E` + `INT3453:00`，非联想 X1 机型会被安全拒绝）。
 4. 完成后直接从桌面打开 **「X1 硬件助手」** 使用，**无需 SSH 执行任何命令**。
@@ -47,7 +47,7 @@ lenovo-x1-hw/
 ├── README.md                 # 使用与构建说明
 ├── .gitignore
 └── dist/
-│   └── lenovo-x1-hw_1.7.0_x86.fpk
+│   └── lenovo-x1-hw_1.8.0_x86.fpk
 └── fpk/
     ├── manifest              # 元数据（版本号、os_min_version=1.1.3100）
     ├── ICON.PNG / ICON_256.PNG
@@ -95,8 +95,8 @@ lenovo-x1-hw/
 ### 上传到 NAS
 ```bash
 scp -o UserKnownHostsFile=/dev/null \
-  dist/lenovo-x1-hw_1.7.0_x86.fpk \
-  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.7.0_x86.fpk
+  dist/lenovo-x1-hw_1.8.0_x86.fpk \
+  <user>@<nas-ip>:/vol1/1000/lenovo-x1-hw_1.8.0_x86.fpk
 ```
 
 ---
@@ -132,6 +132,7 @@ scp -o UserKnownHostsFile=/dev/null \
 - **v1.6.0**（2026-12-24）：**轻量 `zram` 内存压缩监测与安全管理 + 按键设置整合**。① 第 5 栏更名为 **「内存与系统」**，新增全宽 **「内存与 zram 压缩管理」** 卡片：每 30 秒零唤醒只读采集物理可用内存、`/dev/zram0` 与 SSD `/swapfile` 分离占用、压缩比、净节省内存、`same_pages`、PSI 内存压力、`oom_kill`、`zswap` 冲突状态及默认折叠的 **Top 10 Swap 进程排行**；② 提供免 `swapoff` 实时调节并持久化 `vm.swappiness`（`0–200`），以及按内核可用算法（`comp_algorithm`）安全启停/配置 `zram0` 容量与算法（强制执行 `MemAvailable > zram已用 + 128 MiB` 防 OOM 门禁，平滑复用 `lenovo-x1-zram.service`，**卸载插件不删除/不停用用户 zram**）；③ 将 **「物理按键与告警阈值」** 整合进 **「声光与告警」** 栏；`dist/lenovo-x1-hw_1.6.0_x86.fpk`（126 KB），`SHA-256` `254dd70388d7a5422c3ed4235d08819a7144ed34ea81206431b2bd63f04896e9`。
 - **v1.6.1**（2026-12-25）：**`zram_apply` 异步化 + 浅色/窄屏布局复核修复**。① 将 `zram_apply` 改为后台守护线程执行（带互斥锁防并发与 `busy` 状态上报），`swapoff`/重建期间绝不阻塞前面板心跳灯、按键轮询与风扇温控，完成后立即推送状态；② 前端增加「后台应用中...」状态徽标并禁用操作按钮防连点；③ 复核浅色主题与 `390px` 手机窄屏布局，修复窄屏顶栏第 5 栏裁切与 Top 10 Swap 进度条过窄问题；`dist/lenovo-x1-hw_1.6.1_x86.fpk`（126 KB），`SHA-256` `4fa8c4b3b6013fc70e0ee3a09ae677f52b19cede7f1a38c48119122f896ef9d9`。
 - **v1.7.0**（2026-12-25）：**实机仿真前面板升级**（致谢 [chs72/lenovo-x1-hw](https://github.com/chs72/lenovo-x1-hw) MIT 素材）。① 采用透明背景正面渲染图 `chassis.webp`（61 KB）+ 等比锁定百分比热区与底部 7 颗真实灯孔（`STATUS / LAN / DISK1–5`）+ 可点击电源灯条；② 完整保留并联动单盘休眠心跳闪烁、定位橙灯脉冲、单灯自检、`STATUS` 分级告警与盘位抽屉；③ 采用深色展台底座适配浅/深双主题，兼容 `390px` 手机窄屏；`dist/lenovo-x1-hw_1.7.0_x86.fpk`（188 KB），`SHA-256` `e744732b4fc788669c283927024395bf083445352a00ea91d5854a5b64e34091`。
+- **v1.8.0**（2026-12-25）：**8 项实机高实用度功能集成**。① 新增 **「硬盘唤醒元凶追踪器」**（基于 `/proc/diskstats` 与 `/proc/*/io` 增量记录唤醒时间线，同时移除迅雷单独检测与提示）；② 新增 **「风扇 PWM–RPM 一键实机标定」**（后台异步扫描 `100 → 0` 实测最低稳转并推荐静音下限，实测 `PWM 20 ≈ 252/228 RPM`）；③ 新增 **「风扇手动定速滑块」**（`0–255`，持续高温自动拉升 `255` 防过热）；④ 新增 **「24h 休眠率统计 & 估算整机功耗/月度电费」**（支持自定义基础功耗、硬盘功耗与电价，低频持久化防丢）；⑤ 新增 **「分核 Core 0/1、iGPU 核显与主板细化温度及主频」**；⑥ 新增 **「1000M/100M 网口链路速率」** 展示（`100M` 自动琥珀预警）；⑦ 新增 **「UEFI 双系统引导切换」**（自动探测，单系统自动隐藏，兼容 `efibootmgr 17` 清除 `BootNext`  bug）；⑧ 新增 **「电源键双击」** 消警 / 切临时强冷 / 切灯（保留防抖过滤 ACPI 回弹）；`dist/lenovo-x1-hw_1.8.0_x86.fpk`（200 KB），`SHA-256` `5ccaf85bdd21f69fbb213281a85638133824d8bc03ef594607d04e790169f701`。
 
 ---
 

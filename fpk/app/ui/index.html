@@ -160,10 +160,69 @@
             <div class="power-bars" id="rapl-bars">
               <div class="muted">等待功耗采样...</div>
             </div>
-            <div class="standby-hint hidden" id="xunlei-warning">
-              检测到 <strong>迅雷 (xunlei-pan-cli)</strong> 正在运行：它每 20 分钟会触碰存储池配额元数据，可能阻止飞牛 30 分钟自动休眠。不用下载时建议在应用中心停用迅雷。
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head tight">
+              <h2>细化温度与频率（Core / iGPU / 主板）</h2>
+              <span class="muted">核心 · 核显 · acpitz</span>
+            </div>
+            <div class="detail-sensor-grid" id="detail-sensors">
+              <div class="muted">等待采样...</div>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head tight">
+              <h2>24h 休眠率与估算电费</h2>
+              <span class="muted" id="energy-since-badge">滚动 24h 统计</span>
+            </div>
+            <div class="energy-kpi-grid" id="energy-kpis">
+              <div class="energy-kpi"><span>HDD 休眠率</span><strong id="en-sleep-pct">—</strong></div>
+              <div class="energy-kpi"><span>估算整机功耗</span><strong id="en-now-w">—</strong></div>
+              <div class="energy-kpi"><span>RAPL 实测累计</span><strong id="en-pkg-wh">—</strong></div>
+              <div class="energy-kpi"><span>估算月度电费</span><strong id="en-month-cost">—</strong></div>
+            </div>
+            <details class="adv-details" style="margin-top:8px;">
+              <summary>估算参数（偏置功耗 / 硬盘功耗 / 电价）</summary>
+              <div class="adv-body">
+                <div class="energy-param-grid">
+                  <label class="field">
+                    <span class="field-title">外围基础 (W)</span>
+                    <input type="number" class="input" id="pe-base-w" min="0" max="50" step="0.5">
+                  </label>
+                  <label class="field">
+                    <span class="field-title">HDD 运转 (W/盘)</span>
+                    <input type="number" class="input" id="pe-awake-w" min="0" max="20" step="0.5">
+                  </label>
+                  <label class="field">
+                    <span class="field-title">HDD 休眠 (W/盘)</span>
+                    <input type="number" class="input" id="pe-sleep-w" min="0" max="5" step="0.1">
+                  </label>
+                  <label class="field">
+                    <span class="field-title">电价 (元/kWh)</span>
+                    <input type="number" class="input" id="pe-price" min="0" max="5" step="0.05">
+                  </label>
+                </div>
+                <div class="field-desc" style="margin-top:6px;">估算整机功耗 = RAPL 实测 PKG + 外围基础（适配器/主板/SSD/风扇/网口）+ 机械盘数量 × 对应功耗；修改后点击右上角「保存」生效。</div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head tight">
+            <div>
+              <h2>硬盘唤醒元凶追踪器（零唤醒）</h2>
+              <p class="muted">仅在机械盘离开休眠或静默后发生 I/O 时，通过 <code>/proc/diskstats</code> 与 <code>/proc/*/io</code> 增量记录疑似进程（纯内存环形缓冲）</p>
+            </div>
+            <span class="status-pill pill-muted" id="wake-count-pill">0 次记录</span>
+          </div>
+          <ul class="event-list" id="wake-events-list" style="max-height:156px;">
+            <li class="event-empty">暂无机械盘唤醒记录（持续保持休眠或静默）</li>
+          </ul>
         </div>
 
         <div class="split-grid">
@@ -530,6 +589,19 @@
               <input type="number" class="input" id="btn-pwr-long" min="1.8" max="3.5" step="0.1">
             </label>
             <label class="field">
+              <span class="field-title">电源键双击动作</span>
+              <select class="input" id="btn-pwr-dbl-act">
+                <option value="clear_alerts">确认并清除锁存告警（默认）</option>
+                <option value="toggle_fan_mode">切换临时强冷 (5 分钟) / 自动</option>
+                <option value="toggle_leds">切换前面板指示灯</option>
+                <option value="none">禁用双击（单按即时切灯）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-title">双击时间窗 (秒，0.30–1.00)</span>
+              <input type="number" class="input" id="btn-pwr-dbl-win" min="0.3" max="1.0" step="0.05">
+            </label>
+            <label class="field">
               <span class="field-title">Reset 键长按阈值 (秒，2–15)</span>
               <input type="number" class="input" id="btn-rst-long" min="2" max="15" step="0.5">
             </label>
@@ -697,6 +769,7 @@
                 </div>
                 <div class="kpi-bar"><div class="kpi-bar-fill" id="fan-hero-bar"></div></div>
                 <button class="btn btn-xs btn-secondary fan-boost-btn" id="act-fan-boost-tab">风扇全速 30s</button>
+                <button class="btn btn-xs btn-outline fan-boost-btn" id="act-fan-calibrate">PWM–RPM 一键标定</button>
               </div>
             </div>
 
@@ -731,6 +804,33 @@
               </div>
               <input type="checkbox" class="switch" id="fan-allow-zero">
             </label>
+          </div>
+
+          <div class="fan-manual-box">
+            <div class="fan-manual-top">
+              <div class="seg-group" id="fan-mode-seg" role="group">
+                <button type="button" class="seg-btn active" data-fan-mode="auto">自动双曲线</button>
+                <button type="button" class="seg-btn" data-fan-mode="manual">手动定速</button>
+              </div>
+              <span class="mono muted" id="fan-manual-val">PWM 65 (25%)</span>
+            </div>
+            <div class="range-pair" id="fan-manual-slider-row">
+              <input type="range" id="fan-manual-range" min="0" max="255" step="1" value="65">
+              <input type="number" class="input input-sm" id="fan-manual-pwm" min="0" max="255" step="1" value="65">
+            </div>
+            <div class="field-desc">手动定速模式下，如遇持续高温（≥ 告警阈值）仍会自动强制拉升至 PWM 255 防过热；<code>1–19</code> 自动按 <code>20</code> 下限处理。</div>
+          </div>
+
+          <div class="fan-cal-box hidden" id="fan-cal-box">
+            <div class="card-head tight">
+              <strong id="fan-cal-title">PWM–RPM 实机标定</strong>
+              <div class="quick-actions">
+                <button type="button" class="btn btn-xs btn-primary hidden" id="btn-apply-cal-rec">套用推荐下限</button>
+                <button type="button" class="btn btn-xs btn-warning hidden" id="btn-fan-cal-stop">取消标定</button>
+              </div>
+            </div>
+            <div class="field-desc" id="fan-cal-msg"></div>
+            <div class="cal-chips" id="fan-cal-results"></div>
           </div>
           <div class="fan-params">
             <label class="field">
@@ -892,6 +992,35 @@
             2. <strong>远程唤醒（WOL）：</strong>确认 BIOS 已开启 <strong>WOL / Wake On LAN / PME</strong>，且上方网口同时显示 <code>Wake-on: g</code> 与 <code>enabled</code>（不要断电或插拔网线）。<br>
             3. <strong>首次启用必测：</strong>先点击「测试 +120s 闹钟」确认变为「已挂闹钟」，再手动关机实测一次自动开机，确认通过后再长期启用定时计划。
           </div>
+        </div>
+
+        <!-- Conditional Multi-OS BootNext Switcher (Auto-hidden on single-OS machines) -->
+        <div class="card hidden" id="dual-boot-card">
+          <div class="card-head">
+            <div>
+              <h2>双系统引导切换（UEFI BootNext）</h2>
+              <p class="muted">自动探测多个 UEFI 系统引导项（单系统机器自动隐藏）；一次性生效，不影响默认启动顺序</p>
+            </div>
+            <div class="quick-actions">
+              <span class="status-pill pill-info" id="boot-next-pill">无待定切换</span>
+              <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-boot-clear">清除 BootNext</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>编号</th>
+                  <th>系统名称</th>
+                  <th>EFI 路径</th>
+                  <th>状态</th>
+                  <th class="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="boot-entries-tbody"></tbody>
+            </table>
+          </div>
+          <div class="zram-msg muted" id="boot-msg" style="margin-top:8px;"></div>
         </div>
       </section>
 

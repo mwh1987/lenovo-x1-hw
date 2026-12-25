@@ -1,7 +1,7 @@
 appname                    = lenovo-x1-hw
-version                    = 1.7.0
+version                    = 1.8.0
 display_name               = 联想 X1 硬件助手
-desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的一体化硬件助手，安装即用、免 SSH。接入飞牛统一网关 Unix Socket（零端口、Web API 降权），内置统一声光策略总线（硬件状态机 + 只读 journald + 只读飞牛事件日志，支持锁存告警）与轻量 zram 内存压缩监测管理（压缩比/净省/PSI/Top10 进程 + swapoff 防 OOM 安全门禁）；5 栏统筹「总览 / 声光与告警 / 风扇温控 / 电源与唤醒 / 内存与系统」。
+desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的飞牛一体化硬件助手，安装即用、免 SSH。含实机仿真前面板、统一声光策略总线、电源键双击消警/切模式、风扇手动定速与 PWM–RPM 一键实机标定、硬盘唤醒元凶追踪、24h 休眠率与估算月度电费、分核/核显/主板细化温度频率、1000M/100M 网口速率、UEFI 双系统一键切换、wakealarm 与 WOL、轻量 zram 管理。
 platform                   = x86
 source                     = thirdparty
 category                   = system
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.7.0 升级仿真前面板视图（致谢 chs72/lenovo-x1-hw MIT 素材）：① 采用实机正面渲染图 chassis.webp（61 KB）+ 等比锁定百分比热区与 7 颗物理灯孔（STATUS / LAN / DISK1–5）+ 可点击电源灯条；② 完整保留单盘休眠心跳实时同步闪烁、定位橙灯脉冲、单灯自检联动与 STATUS 分级告警；③ 适配浅/深双主题与 390px 手机窄屏。
+changelog                  = v1.8.0 全方位深度进化（8 项实机实用功能）：① 新增「硬盘唤醒元凶追踪器」（基于 /proc/diskstats 与 /proc/*/io 增量记录唤醒时间线，同时移除迅雷单独检测提示）；② 新增「风扇 PWM–RPM 一键实机标定」（异步扫描 100→0 实测最低稳转并推荐静音下限）及「手动定速滑块」（含高温强制拉升安全保护）；③ 新增「24h 休眠率统计 & 估算整机功耗/月度电费」（支持自定义外围基础功耗、盘耗与电价）；④ 新增「分核 Core 0/1、iGPU 核显与主板细化温度及主频」；⑤ 新增「1000M/100M 网口速率」展示；⑥ 新增「UEFI 双系统引导切换」（efibootmgr 自动探测，单系统自动隐藏，支持 BootNext 仅设置或立即重启）；⑦ 新增「电源键双击」消警 / 切临时强冷 / 切灯（保留防抖过滤 ACPI 回弹）。

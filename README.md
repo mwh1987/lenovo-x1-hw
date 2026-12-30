@@ -28,7 +28,7 @@
 
 ## 用户安装说明（发给同款 X1 用户）
 
-1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.8.3_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
+1. 前往本仓库 [Releases 页面](https://github.com/mwh1987/lenovo-x1-hw/releases/latest) 下载 `lenovo-x1-hw_1.8.4_x86.fpk`（可选核对 `.sha256` 校验文件；要求飞牛 fnOS `>= 1.1.3100` 以支持统一网关）。
 2. 打开飞牛 **应用中心 → 手动安装**，上传该 `.fpk`。
 3. 安装时飞牛会提示「第三方未签名应用」及「高权限（root）运行」确认，点击继续即可（应用会在安装前自动校验 `IT8613E` + `INT3453:00`，非联想 X1 机型会被安全拒绝）。
 4. 完成后直接从桌面打开 **「X1 硬件助手」** 使用，**无需 SSH 执行任何命令**。
@@ -136,6 +136,7 @@ scp -o UserKnownHostsFile=/dev/null \
 - **v1.8.1**（2026-12-25）：**紧急修复电源键短按/双击误过滤 bug**。GeminiLake ACPI Power Button 在同一微秒上报 `press/release`（`held ≈ 0ms`），修复 `v1.8.0` 中 `0.04s` 最小按下时长与 `0.08s` 间隔判断误丢弃点击的问题；`dist/lenovo-x1-hw_1.8.1_x86.fpk`（200 KB），`SHA-256` `b2f696b5d06f522a4e37d464b935de93ba8d06c20045face73df6447255b43f8`。
 - **v1.8.2**（2026-12-25）：**电源键交互优化为「有告警时单击优先消警」**。实机抓包确认 X1 GeminiLake ACPI 电源键每次按键会固定间隔 `1.008s` 上报一对合成 `down+up` 脉冲（`held ≈ 34–54µs`），无法可靠区分快速双击；现改为有锁存告警时单击电源键直接确认清除并响成功音（不熄灯），无告警时仍单击切灯，`1.8s` 防抖稳稳吞掉 `1.008s` 镜像脉冲；`dist/lenovo-x1-hw_1.8.2_x86.fpk`（200 KB），`SHA-256` `271bf0f5a7e272eb08863ec4e6bb1e26aa80aafc4aeb0e7ca11ac2165667dd2a`。
 - **v1.8.3**（2026-12-25）：**极简告警总线重构**。① 彻底移除 `journald` 日志监听（常驻 `journalctl -f` 子进程、正则匹配及前端开关/规则行），避免 `nmbd.service` 等系统噪音误报；② 飞牛事件日志统一改为**按 `loglevel` 级别触发**（`0` 普通不报警、`2` 警告慢闪、`≥ 3` 错误快闪，可选勾选 `包含 lvl=1 提醒`），无需维护事件白名单，天然兼容未来飞牛新增事件；③ 顶层导出 `security_alert_active`，精简更新「声光与告警」与「内存与系统」README 实机截图；`dist/lenovo-x1-hw_1.8.3_x86.fpk`（196 KB），`SHA-256` `a25d96efc7c09c6f5307ae1c584952291bd41a6766a012b92e7cc8689ec816f6`。
+- **v1.8.4**（2026-12-29）：**硬盘告警联动对应盘位黄灯**。自动解析飞牛事件日志中的硬盘设备名（兼容 `storage/DiskWarning` 的 `disk` 字段与 `trim.sysdiag/DISK_IO_ERR` 的 `data.DEV` 字段），按 `分类:设备名` 独立锁存（多盘同时告警互不覆盖），实时点亮对应物理盘位黄/橙灯慢闪并与仿真前面板同步；单击物理电源键消警或网页确认清除后自动恢复。新增「硬盘告警联动盘位黄灯」开关（默认开）；`dist/lenovo-x1-hw_1.8.4_x86.fpk`（197 KB），`SHA-256` `8e3b32ad27cadddff0d3d626bd0658c82fe31033e7744600bbe15d4c1183c960`。
 
 ---
 

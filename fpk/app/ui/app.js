@@ -287,9 +287,10 @@
     $("ps-state-pill").className = ps.enabled ? "status-pill pill-ok" : "status-pill pill-muted";
     $("ps-state-pill").textContent = ps.enabled ? `已启用 (${ps.poweroff_time}关 → ${ps.wake_time}开)` : "未启用";
 
-    const al = cfg.alerts || { enabled: true, hold_mode: "latch", security_lan_led: false, poweroff_countdown: false, vbat_daytime_led: true };
+    const al = cfg.alerts || { enabled: true, hold_mode: "latch", disk_alert_led: true, security_lan_led: false, poweroff_countdown: false, vbat_daytime_led: true };
     $("al-enabled").checked = al.enabled !== false;
     $("al-hold-mode").value = al.hold_mode || "latch";
+    $("al-disk-led").checked = al.disk_alert_led !== false;
     $("al-sec-lan").checked = !!al.security_lan_led;
     $("al-countdown").checked = !!al.poweroff_countdown;
     $("al-vbat").checked = al.vbat_daytime_led !== false;
@@ -381,6 +382,7 @@
     cfg.alerts = cfg.alerts || {};
     cfg.alerts.enabled = $("al-enabled").checked;
     cfg.alerts.hold_mode = $("al-hold-mode").value || "latch";
+    cfg.alerts.disk_alert_led = $("al-disk-led").checked;
     cfg.alerts.security_lan_led = $("al-sec-lan").checked;
     cfg.alerts.poweroff_countdown = $("al-countdown").checked;
     cfg.alerts.vbat_daytime_led = $("al-vbat").checked;
@@ -1580,7 +1582,7 @@
     const watchIds = [
       "nm-enabled", "nm-start", "nm-end", "nm-keep-alerts",
       "sb-enabled", "sb-all-breath", "sb-poll",
-      "al-enabled", "al-hold-mode", "al-sec-lan", "al-countdown", "al-vbat",
+      "al-enabled", "al-hold-mode", "al-disk-led", "al-sec-lan", "al-countdown", "al-vbat",
       "fan-enabled", "fan-allow-zero", "fan-min-pwm", "fan-fallback-pwm", "fan-hyst", "fan-samples", "fan-poll",
       "pe-base-w", "pe-awake-w", "pe-sleep-w", "pe-price",
       "ps-enabled", "ps-off-time", "ps-wake-time",

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Root hardware executor for Lenovo X1 Personal Cloud (fnOS FPK: lenovo-x1-hw).
 
-Version: 1.8.3
+Version: 1.8.4
 
 Architecture (Option A: Zero-SSH App Center managed + privilege-dropped API):
   - Installed, upgraded, and uninstalled automatically by fnOS App Center hooks
@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 
-EXECUTOR_VERSION = "1.8.3"
+EXECUTOR_VERSION = "1.8.4"
 MIN_NONZERO_PWM = 20
 KICKSTART_PWM = 75
 KICKSTART_THRESHOLD_PWM = 65
@@ -119,6 +119,7 @@ DEFAULT_CONFIG = {
     "alerts": {
         "enabled": True,
         "hold_mode": "latch",
+        "disk_alert_led": True,
         "security_lan_led": False,
         "poweroff_countdown": False,
         "vbat_daytime_led": True,
@@ -384,6 +385,7 @@ def sanitize_config(raw):
         cfg["alerts"]["enabled"] = bool(al.get("enabled", True))
         hm = str(al.get("hold_mode") or "latch")
         cfg["alerts"]["hold_mode"] = hm if hm in ALERT_HOLD_MODES else "latch"
+        cfg["alerts"]["disk_alert_led"] = bool(al.get("disk_alert_led", True))
         cfg["alerts"]["security_lan_led"] = bool(al.get("security_lan_led", False))
         cfg["alerts"]["poweroff_countdown"] = bool(al.get("poweroff_countdown", False))
         cfg["alerts"]["vbat_daytime_led"] = bool(al.get("vbat_daytime_led", True))
@@ -417,6 +419,42 @@ def sanitize_config(raw):
             pass
 
     return cfg
+
+
+DISK_DEV_NAME_RE = re.compile(r"^(?:sd[a-z]|nvme\d+n\d+)$")
+
+
+def extract_alert_disk(raw_text):
+    """Extract block device name (e.g. 'sde') from fnOS event parameter/message."""
+    if not raw_text:
+        return None
+    s = str(raw_text).strip()
+    candidates = []
+    # Try parsing direct JSON or embedded {...} JSON object
+    js_candidates = [s]
+    start = s.find("{")
+    end = s.rfind("}")
+    if start != -1 and end > start:
+        js_candidates.append(s[start : end + 1])
+    for js in js_candidates:
+        try:
+            obj = json.loads(js)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(obj, dict):
+            candidates.extend([obj.get("disk"), obj.get("dev"), obj.get("DEV")])
+            sub = obj.get("data")
+            if isinstance(sub, dict):
+                candidates.extend([sub.get("DEV"), sub.get("disk"), sub.get("dev")])
+    for c in candidates:
+        if not c:
+            continue
+        name = str(c).strip().lower()
+        if name.startswith("/dev/"):
+            name = name[5:]
+        if DISK_DEV_NAME_RE.match(name):
+            return name
+    return None
 
 
 def classify_fnos_event(row, fn_cfg, _login_hits=None, _now_mono=None):
@@ -2450,6 +2488,11 @@ def main():
         )
         lan_speeds = [w["speed_mbps"] for w in cached_wol if w.get("carrier") and w.get("speed_mbps")]
         lan_speed_mbps = max(lan_speeds) if lan_speeds else None
+        disk_alert_slots = get_disk_alert_slots()
+        pub_disk_states = {
+            str(k): ("warn" if str(k) in disk_alert_slots else v)
+            for k, v in disk_states.items()
+        }
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": False,
@@ -2641,13 +2684,16 @@ def main():
                 "msg": short_msg,
             })
             if hold_mode != "log_only" or is_drill:
-                latched_alerts[cat] = {
-                    "id": cat,
+                disk_dev = extract_alert_disk(short_msg)
+                alert_key = f"{cat}:{disk_dev}" if disk_dev else cat
+                latched_alerts[alert_key] = {
+                    "id": alert_key,
                     "source": source,
                     "category": cat,
                     "severity": severity,
                     "label": f"{tag}{label}",
                     "msg": f"{tag}{short_msg}",
+                    "disk_dev": disk_dev,
                     "time": ts_str,
                     "latched": (expires_mono is None),
                     "expires_mono": expires_mono,
@@ -2674,6 +2720,21 @@ def main():
     def clear_all_latched():
         with alert_lock:
             latched_alerts.clear()
+
+    def get_disk_alert_slots(now_m=None):
+        if not cfg.get("alerts", {}).get("disk_alert_led", True):
+            return set()
+        if now_m is None:
+            now_m = time.monotonic()
+        with alert_lock:
+            devs = {
+                v.get("disk_dev")
+                for v in latched_alerts.values()
+                if v.get("disk_dev") and (v["expires_mono"] is None or now_m < v["expires_mono"])
+            }
+        if not devs:
+            return set()
+        return {str(slot) for slot, meta in disk_meta.items() if meta.get("dev") in devs}
 
     fnos_watcher = FnosEventWatcher(lambda: cfg, handle_fnos_match)
     fnos_watcher.start()
@@ -2801,6 +2862,11 @@ def main():
         )
         lan_speeds = [w["speed_mbps"] for w in cached_wol if w.get("carrier") and w.get("speed_mbps")]
         lan_speed_mbps = max(lan_speeds) if lan_speeds else None
+        disk_alert_slots = get_disk_alert_slots()
+        pub_disk_states = {
+            str(k): ("warn" if str(k) in disk_alert_slots else v)
+            for k, v in disk_states.items()
+        }
         write_status_atomic({
             "executor_version": EXECUTOR_VERSION,
             "executor_active": True,
@@ -2840,7 +2906,8 @@ def main():
             },
             "lan_ok": lan_ok,
             "lan_speed_mbps": lan_speed_mbps,
-            "disk_states": {str(k): v for k, v in disk_states.items()},
+            "disk_states": pub_disk_states,
+            "disk_alert_slots": sorted(disk_alert_slots),
             "disks": disk_meta,
             "sleeping_disks": sorted(sleeping_devs),
             "all_hdds_asleep": all_hdds_asleep,
@@ -3108,7 +3175,14 @@ def main():
                         if cat not in FNOS_EVENT_LABELS:
                             cat = "fnos_error"
                         sev = "critical" if cat == "fnos_error" else "warning"
-                        handle_fnos_match(cat, sev, f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件", is_drill=True)
+                        disk = str(act.get("disk") or "").strip().lower()
+                        if disk.startswith("/dev/"):
+                            disk = disk[5:]
+                        if disk and DISK_DEV_NAME_RE.match(disk):
+                            msg = f'模拟 {FNOS_EVENT_LABELS[cat]} 演练事件 ({{"disk":"{disk}"}})'
+                        else:
+                            msg = f"模拟 {FNOS_EVENT_LABELS[cat]} 演练事件"
+                        handle_fnos_match(cat, sev, msg, is_drill=True)
                     elif kind == "zram_set_swappiness":
                         with zram_op_lock:
                             if zram_busy:
@@ -3222,6 +3296,7 @@ def main():
         loc_active = (locate_slot is not None and now < locate_until)
         br_preview = (now < breath_preview_until)
         keep_alerts = bool(cfg["night_mode"].get("keep_alerts", True))
+        disk_alert_slots = get_disk_alert_slots(now)
         al_mode, al_reason, al_critical, cd_sec, j_ssh, _ = compute_status_alert()
         cur_status_alert_mode = al_mode
         cur_status_alert_reason = al_reason
@@ -3269,7 +3344,7 @@ def main():
                 w_pin.set(0)
                 if loc_active and slot == locate_slot:
                     o_pin.set(1 if fast_blink else 0)
-                elif disk_states.get(slot) == "warn":
+                elif str(slot) in disk_alert_slots or disk_states.get(slot) == "warn":
                     o_pin.set(1 if blink_phase else 0)
                 else:
                     o_pin.set(0)
@@ -3294,7 +3369,7 @@ def main():
                 w_pin.set(0)
                 o_pin.set(1 if fast_blink else 0)
                 continue
-            st = disk_states.get(slot, "absent")
+            st = "warn" if str(slot) in disk_alert_slots else disk_states.get(slot, "absent")
             if st == "ok":
                 w_pin.set(1)
                 o_pin.set(0)

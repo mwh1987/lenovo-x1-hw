@@ -1,5 +1,5 @@
 appname                    = lenovo-x1-hw
-version                    = 1.8.3
+version                    = 1.8.4
 display_name               = 联想 X1 硬件助手
 desc                       = 专为联想 X1 个人云（GeminiLake + IT8613E + AMI BIOS 46.11）打造的飞牛一体化硬件助手，安装即用、免 SSH。含实机仿真前面板、统一声光策略总线、电源键双击消警/切模式、风扇手动定速与 PWM–RPM 一键实机标定、硬盘唤醒元凶追踪、24h 休眠率与估算月度电费、分核/核显/主板细化温度频率、1000M/100M 网口速率、UEFI 双系统一键切换、wakealarm 与 WOL、轻量 zram 管理。
 platform                   = x86
@@ -15,4 +15,4 @@ os_min_version             = 1.1.3100
 checkport                  = false
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = v1.8.3 极简告警总线：移除 journald 日志监听（常驻 journalctl -f 子进程与正则），并将飞牛事件日志统一改为按日志级别触发（loglevel=0 普通不报；loglevel=2 警告慢闪；loglevel≥3 错误快闪；可选包含 loglevel=1 提醒）。无需再维护一堆事件白名单与独立开关，兼容未来飞牛新增事件类型。
+changelog                  = v1.8.4 硬盘告警联动盘位黄灯：自动解析飞牛事件日志中的硬盘设备名（兼容 storage/DiskWarning 的 disk 字段与 trim.sysdiag/DISK_IO_ERR 的 data.DEV 字段），映射至对应物理盘位并点亮橙/黄灯慢闪（与前端仿真前面板实时同步，支持多盘同时告警；单击电源键消警或网页确认清除后自动恢复）。新增「硬盘告警联动盘位黄灯」开关（默认开）。
